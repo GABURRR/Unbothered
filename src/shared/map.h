@@ -1,0 +1,25 @@
+#ifndef MAP_H
+#define MAP_H
+
+#include <stdint.h>
+
+#define TILE_SIZE    32.0f
+#define MAP_COLS     100
+#define MAP_ROWS     56
+#define MAP_WIDTH    (MAP_COLS * TILE_SIZE)  /* 3200.0f px */
+#define MAP_HEIGHT   (MAP_ROWS * TILE_SIZE)  /* 1792.0f px */
+
+typedef enum {
+    TILE_EMPTY    = 0,
+    TILE_SOLID    = 1, /* Bloc plein (murs, sols, piliers) */
+    TILE_PLATFORM = 2  /* Passerelle traversable par le bas */
+} TileType;
+
+typedef struct {
+    uint8_t tiles[MAP_ROWS][MAP_COLS];
+} TileMap;
+
+void map_init(TileMap *map);
+uint8_t map_get_tile(const TileMap *map, int col, int row);
+
+#endif
