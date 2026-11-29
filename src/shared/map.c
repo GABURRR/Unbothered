@@ -1,6 +1,22 @@
 #include "map.h"
 #include <string.h>
 
+/* Coordonnées en tuiles (colonne, ligne) juste au-dessus des plateformes */
+static const float SPAWN_COORDS[MAX_SPAWN_POINTS][2] = {
+    { 49.5f, 50.0f }, /* 0 : Podium central bas */
+    { 16.0f, 48.0f }, /* 1 : Passerelle basse gauche */
+    { 83.0f, 48.0f }, /* 2 : Passerelle basse droite */
+    { 30.0f, 45.0f }, /* 3 : Palier intermédiaire bas gauche */
+    { 69.0f, 45.0f }, /* 4 : Palier intermédiaire bas droite */
+    { 49.5f, 39.0f }, /* 5 : Grand pont central */
+    {  9.0f, 36.0f }, /* 6 : Tour gauche */
+    { 90.0f, 36.0f }, /* 7 : Tour droite */
+    { 49.5f, 25.0f }, /* 8 : Îlot central haut */
+    { 32.0f, 14.0f }, /* 9 : Parcours aérien gauche */
+    { 67.0f, 14.0f }, /* 10 : Parcours aérien droite */
+    { 49.5f, 11.0f }  /* 11 : Sommet de l'arène */
+};
+
 static void fill_rect(TileMap *map, int col_start, int row_start, int width, int height, uint8_t type) {
     for (int r = row_start; r < row_start + height; r++) {
         for (int c = col_start; c < col_start + width; c++) {
@@ -21,20 +37,19 @@ void map_init(TileMap *map) {
     fill_rect(map, MAP_COLS - 1, 0, 1, MAP_ROWS, TILE_SOLID);
 
     /* 2. Zone basse : podium central et bunkers latéraux */
-    fill_rect(map, 42, 51, 16, 4, TILE_SOLID);      /* Podium central */
-    fill_rect(map, 38, 52, 4, 1, TILE_PLATFORM);    /* Marches d'accès */
+    fill_rect(map, 42, 51, 16, 4, TILE_SOLID);
+    fill_rect(map, 38, 52, 4, 1, TILE_PLATFORM);
     fill_rect(map, 58, 52, 4, 1, TILE_PLATFORM);
 
-    fill_rect(map, 10, 49, 14, 1, TILE_PLATFORM);   /* Passerelles basses gauche/droite */
+    fill_rect(map, 10, 49, 14, 1, TILE_PLATFORM);
     fill_rect(map, 76, 49, 14, 1, TILE_PLATFORM);
     fill_rect(map, 26, 46, 10, 1, TILE_PLATFORM);
     fill_rect(map, 64, 46, 10, 1, TILE_PLATFORM);
 
     /* 3. Étage intermédiaire : tours latérales et pont central */
-    fill_rect(map, 14, 34, 4, 12, TILE_SOLID);      /* Pilier gauche */
-    fill_rect(map, 82, 34, 4, 12, TILE_SOLID);      /* Pilier droit */
+    fill_rect(map, 14, 34, 4, 12, TILE_SOLID);
+    fill_rect(map, 82, 34, 4, 12, TILE_SOLID);
 
-    /* Escaliers de passerelles autour des piliers (espacement vertical = 3 tuiles) */
     for (int i = 0; i < 4; i++) {
         int row = 43 - i * 3;
         fill_rect(map, 6 + (i % 2) * 12, row, 7, 1, TILE_PLATFORM);
@@ -72,4 +87,13 @@ uint8_t map_get_tile(const TileMap *map, int col, int row) {
         return TILE_SOLID;
     }
     return map->tiles[row][col];
+}
+
+void map_get_spawn_point(int index, float item_size, float *out_x, float *out_y) {
+    int safe_idx = ((index % MAX_SPAWN_POINTS) + MAX_SPAWN_POINTS) % MAX_SPAWN_POINTS;
+    float col = SPAWN_COORDS[safe_idx][0];
+    float row = SPAWN_COORDS[safe_idx][1];
+
+    *out_x = col * TILE_SIZE + (TILE_SIZE - item_size) * 0.5f;
+    *out_y = (row + 1.0f) * TILE_SIZE - item_size;
 }

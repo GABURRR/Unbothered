@@ -1,6 +1,7 @@
 #include "physics.h"
 #include <math.h>
 #include <stdbool.h>
+#include <string.h>
 
 static bool aabb_overlap(float ax, float ay, float aw, float ah,
                          float bx, float by, float bw, float bh) {
@@ -13,6 +14,84 @@ static float move_toward(float current, float target, float max_delta) {
         return target;
     }
     return current + (target > current ? max_delta : -max_delta);
+}
+
+/* PRNG déterministe (xorshift32) identique entre client C et serveur Node/WASM */
+static uint32_t rng_next(GameState *state) {
+    uint32_t x = state->rng_state;
+    if (x == 0) x = 0x9E3779B9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state->rng_state = x;
+    return x;
+}
+
+static int find_free_collectible_slot(const GameState *state) {
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        if (state->collectibles[i].state == COLLECTIBLE_INACTIVE) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int count_active_collectibles(const GameState *state) {
+    int count = 0;
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        if (state->collectibles[i].state != COLLECTIBLE_INACTIVE) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void spawn_periodic_gem(GameState *state) {
+    if (count_active_collectibles(state) >= MAX_AUTO_SPAWN_ACTIVE) {
+        return;
+    }
+
+    int slot = find_free_collectible_slot(state);
+    if (slot < 0) {
+        return;
+    }
+
+    /* Liste les points d'apparition actuellement libres */
+    int free_spawns[MAX_SPAWN_POINTS];
+    int free_count = 0;
+
+    for (int s = 0; s < MAX_SPAWN_POINTS; s++) {
+        bool occupied = false;
+        for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+            if (state->collectibles[i].state != COLLECTIBLE_INACTIVE &&
+                state->collectibles[i].spawn_index == s) {
+                occupied = true;
+                break;
+            }
+        }
+        if (!occupied) {
+            free_spawns[free_count++] = s;
+        }
+    }
+
+    if (free_count == 0) {
+        return;
+    }
+
+    int chosen_spawn = free_spawns[rng_next(state) % (uint32_t)free_count];
+    float sx, sy;
+    map_get_spawn_point(chosen_spawn, COLLECTIBLE_SIZE, &sx, &sy);
+
+    state->collectibles[slot] = (Collectible){
+        .x = sx,
+        .y = sy,
+        .vx = 0.0f,
+        .vy = 0.0f,
+        .type = COLLECTIBLE_GEM,
+        .state = COLLECTIBLE_STATIC,
+        .pickup_timer = 0,
+        .spawn_index = (int8_t)chosen_spawn
+    };
 }
 
 static void resolve_solid_tiles_x(PlayerState *p, const TileMap *map) {
@@ -61,7 +140,6 @@ static void resolve_tiles_y(PlayerState *p, const TileMap *map, float prev_y, bo
                     p->vy = 0.0f;
                 }
             } else if (tile == TILE_PLATFORM && !drop_through) {
-                /* Solide uniquement si le joueur descend et venait du dessus */
                 if (p->vy >= 0.0f && prev_y + PLAYER_H <= tile_top + 6.0f) {
                     p->y = tile_top - PLAYER_H;
                     p->vy = 0.0f;
@@ -72,11 +150,157 @@ static void resolve_tiles_y(PlayerState *p, const TileMap *map, float prev_y, bo
     }
 }
 
+static void update_collectibles(GameState *state, float dt) {
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        Collectible *item = &state->collectibles[i];
+        if (item->state == COLLECTIBLE_INACTIVE) {
+            continue;
+        }
+
+        if (item->pickup_timer > 0) {
+            item->pickup_timer--;
+        }
+
+        /* 1. Physique des gemmes éjectées (gravité et rebonds) */
+        if (item->state == COLLECTIBLE_BOUNCING) {
+            float prev_y = item->y;
+
+            /* Déplacement horizontal + rebond sur murs solides */
+            item->x += item->vx * dt;
+            int c_min = (int)floorf(item->x / TILE_SIZE);
+            int c_max = (int)floorf((item->x + COLLECTIBLE_SIZE - 0.001f) / TILE_SIZE);
+            int r_min = (int)floorf(item->y / TILE_SIZE);
+            int r_max = (int)floorf((item->y + COLLECTIBLE_SIZE - 0.001f) / TILE_SIZE);
+
+            bool hit_x = false;
+            for (int r = r_min; r <= r_max && !hit_x; r++) {
+                for (int c = c_min; c <= c_max && !hit_x; c++) {
+                    if (map_get_tile(&state->map, c, r) == TILE_SOLID) {
+                        float tile_left = c * TILE_SIZE;
+                        float tile_right = tile_left + TILE_SIZE;
+                        if (item->vx > 0.0f) {
+                            item->x = tile_left - COLLECTIBLE_SIZE;
+                        } else if (item->vx < 0.0f) {
+                            item->x = tile_right;
+                        }
+                        item->vx = -item->vx * GEM_BOUNCE;
+                        hit_x = true;
+                    }
+                }
+            }
+
+            /* Gravité + déplacement vertical + rebond sur sols et passerelles */
+            item->vy += GRAVITY * dt;
+            if (item->vy > MAX_FALL_SPEED) {
+                item->vy = MAX_FALL_SPEED;
+            }
+            item->y += item->vy * dt;
+
+            c_min = (int)floorf((item->x + 1.0f) / TILE_SIZE);
+            c_max = (int)floorf((item->x + COLLECTIBLE_SIZE - 1.001f) / TILE_SIZE);
+            r_min = (int)floorf(item->y / TILE_SIZE);
+            r_max = (int)floorf((item->y + COLLECTIBLE_SIZE - 0.001f) / TILE_SIZE);
+
+            bool hit_y = false;
+            for (int r = r_min; r <= r_max && !hit_y; r++) {
+                for (int c = c_min; c <= c_max && !hit_y; c++) {
+                    uint8_t tile = map_get_tile(&state->map, c, r);
+                    float tile_top = r * TILE_SIZE;
+                    float tile_bottom = tile_top + TILE_SIZE;
+
+                    if (tile == TILE_SOLID || tile == TILE_PLATFORM) {
+                        if (item->vy >= 0.0f && prev_y + COLLECTIBLE_SIZE <= tile_top + 8.0f) {
+                            item->y = tile_top - COLLECTIBLE_SIZE;
+                            item->vy = -item->vy * GEM_BOUNCE;
+                            item->vx *= 0.82f;
+                            if (fabsf(item->vy) < 55.0f) {
+                                item->vy = 0.0f;
+                                item->vx = 0.0f;
+                                item->state = COLLECTIBLE_STATIC;
+                            }
+                            hit_y = true;
+                        } else if (tile == TILE_SOLID && item->vy < 0.0f && prev_y >= tile_bottom - 8.0f) {
+                            item->y = tile_bottom;
+                            item->vy = -item->vy * GEM_BOUNCE;
+                            hit_y = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        /* 2. Ramassage par un joueur */
+        if (item->pickup_timer == 0) {
+            for (int p_idx = 0; p_idx < MAX_PLAYERS; p_idx++) {
+                PlayerState *p = &state->players[p_idx];
+                if (aabb_overlap(p->x, p->y, PLAYER_W, PLAYER_H,
+                                 item->x, item->y, COLLECTIBLE_SIZE, COLLECTIBLE_SIZE)) {
+                    if (item->type == COLLECTIBLE_GEM) {
+                        p->score++;
+                        if (p->score >= TARGET_SCORE) {
+                            p->score = TARGET_SCORE;
+                            state->phase = PHASE_GAME_OVER;
+                            state->winner = (int8_t)p_idx;
+                        }
+                    }
+                    item->type = COLLECTIBLE_NONE;
+                    item->state = COLLECTIBLE_INACTIVE;
+                    item->spawn_index = -1;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void physics_eject_gems(GameState *state, int player_idx, int count) {
+    if (player_idx < 0 || player_idx >= MAX_PLAYERS) {
+        return;
+    }
+
+    PlayerState *p = &state->players[player_idx];
+
+    for (int n = 0; n < count; n++) {
+        if (p->score == 0) {
+            break;
+        }
+
+        int slot = find_free_collectible_slot(state);
+        if (slot < 0) {
+            break;
+        }
+
+        p->score--;
+
+        /* Vélocité horizontale aléatoire entre -200 et +200 px/s */
+        float rand_vx = (float)((int)(rng_next(state) % 401u) - 200);
+        if (fabsf(rand_vx) < 60.0f) {
+            rand_vx = (rand_vx >= 0.0f) ? 90.0f : -90.0f;
+        }
+
+        state->collectibles[slot] = (Collectible){
+            .x = p->x + (PLAYER_W - COLLECTIBLE_SIZE) * 0.5f,
+            .y = p->y,
+            .vx = rand_vx,
+            .vy = -450.0f,
+            .type = COLLECTIBLE_GEM,
+            .state = COLLECTIBLE_BOUNCING,
+            .pickup_timer = GEM_PICKUP_COOLDOWN,
+            .spawn_index = -1
+        };
+    }
+}
+
 void physics_init(GameState *state) {
+    memset(state, 0, sizeof(GameState));
     state->tick = 0;
+    state->rng_state = 0x12345678u;
+    state->phase = PHASE_PLAYING;
+    state->winner = -1;
+    state->spawn_timer = SPAWN_INTERVAL_TICKS;
+
     map_init(&state->map);
 
-    /* Positionne les deux joueurs symétriquement de part et d'autre du podium central */
     float spawn_y = (MAP_ROWS - 1) * TILE_SIZE - PLAYER_H;
 
     state->players[0] = (PlayerState){
@@ -84,6 +308,7 @@ void physics_init(GameState *state) {
         .y = spawn_y,
         .vx = 0.0f,
         .vy = 0.0f,
+        .score = 0,
         .on_ground = 1,
         .standing_on = -1,
         .facing = 1
@@ -94,13 +319,23 @@ void physics_init(GameState *state) {
         .y = spawn_y,
         .vx = 0.0f,
         .vy = 0.0f,
+        .score = 0,
         .on_ground = 1,
         .standing_on = -1,
         .facing = -1
     };
+
+    /* Fait apparaître 3 premières gemmes dès le début de la manche */
+    for (int i = 0; i < 3; i++) {
+        spawn_periodic_gem(state);
+    }
 }
 
 void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float dt) {
+    if (state->phase != PHASE_PLAYING) {
+        return;
+    }
+
     float prev_y[MAX_PLAYERS];
 
     /* 1. Entraînement horizontal si un joueur est sur la tête de l'autre */
@@ -111,7 +346,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         }
     }
 
-    /* 2. Déplacement horizontal + collisions avec les murs */
+    /* 2. Déplacement horizontal + collisions murs */
     for (int i = 0; i < MAX_PLAYERS; i++) {
         PlayerState *p = &state->players[i];
         uint8_t btn = inputs[i].buttons;
@@ -134,7 +369,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         resolve_solid_tiles_x(p, &state->map);
     }
 
-    /* 3. Collisions horizontales joueur-contre-joueur + re-validation des murs */
+    /* 3. Collisions horizontales joueur-contre-joueur */
     PlayerState *p0 = &state->players[0];
     PlayerState *p1 = &state->players[1];
 
@@ -158,7 +393,6 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         p0->vx = shared_vx;
         p1->vx = shared_vx;
 
-        /* Empêche qu'un joueur soit poussé à l'intérieur d'un mur */
         resolve_solid_tiles_x(p0, &state->map);
         resolve_solid_tiles_x(p1, &state->map);
 
@@ -195,7 +429,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         resolve_tiles_y(p, &state->map, prev_y[i], drop_through);
     }
 
-    /* 5. Résolution verticale joueur-contre-joueur (plateforme sur la tête) */
+    /* 5. Résolution verticale joueur-contre-joueur */
     if (aabb_overlap(p0->x, p0->y, PLAYER_W, PLAYER_H,
                      p1->x, p1->y, PLAYER_W, PLAYER_H)) {
         int top = -1;
@@ -221,6 +455,17 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
             pt->standing_on = (int8_t)bottom;
         }
     }
+
+    /* 6. Apparition périodique des gemmes toutes les 5 secondes */
+    if (state->spawn_timer > 0) {
+        state->spawn_timer--;
+    } else {
+        spawn_periodic_gem(state);
+        state->spawn_timer = SPAWN_INTERVAL_TICKS;
+    }
+
+    /* 7. Mise à jour physique et ramassage des collectibles */
+    update_collectibles(state, dt);
 
     state->tick++;
 }

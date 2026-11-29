@@ -7,7 +7,6 @@
 #define SCREEN_W 1280.0f
 #define SCREEN_H 720.0f
 
-/* Dimensions de la mini-map en haut à droite (conserve le ratio 3200:1792) */
 #define MINIMAP_W      260.0f
 #define MINIMAP_H      146.0f
 #define MINIMAP_MARGIN 16.0f
@@ -20,7 +19,7 @@ typedef struct {
     float accumulator;
     float cam_x;
     float cam_y;
-    int focus_player; /* 0 = Joueur 1, 1 = Joueur 2 (basculable avec Tab en test) */
+    int focus_player;
 } AppState;
 
 static float clampf(float v, float min_v, float max_v) {
@@ -66,7 +65,7 @@ static void update_camera(AppState *state, float dt, bool instant) {
 }
 
 static void render_world(const AppState *state) {
-    /* Culling : on ne dessine que les tuiles visibles dans la caméra */
+    /* 1. Tuiles visibles */
     int c_start = (int)(state->cam_x / TILE_SIZE);
     int c_end   = (int)((state->cam_x + SCREEN_W) / TILE_SIZE) + 1;
     int r_start = (int)(state->cam_y / TILE_SIZE);
@@ -90,7 +89,6 @@ static void render_world(const AppState *state) {
                 SDL_SetRenderDrawColor(state->renderer, 58, 72, 92, 255);
                 SDL_RenderFillRect(state->renderer, &rect);
             } else if (tile == TILE_PLATFORM) {
-                /* Passerelle fine en haut de la tuile pour bien la distinguer des blocs pleins */
                 SDL_FRect plat = { screen_x, screen_y, TILE_SIZE, 10.0f };
                 SDL_SetRenderDrawColor(state->renderer, 118, 152, 186, 255);
                 SDL_RenderFillRect(state->renderer, &plat);
@@ -98,7 +96,31 @@ static void render_world(const AppState *state) {
         }
     }
 
-    /* Joueurs */
+    /* 2. Collectibles (gemmes) */
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        const Collectible *item = &state->game.collectibles[i];
+        if (item->state == COLLECTIBLE_INACTIVE) continue;
+
+        /* Clignotement visuel pendant le délai d'invulnérabilité après éjection */
+        if (item->pickup_timer > 0 && ((item->pickup_timer / 4) % 2 == 0)) {
+            continue;
+        }
+
+        SDL_FRect gem = {
+            item->x - state->cam_x,
+            item->y - state->cam_y,
+            COLLECTIBLE_SIZE,
+            COLLECTIBLE_SIZE
+        };
+        SDL_SetRenderDrawColor(state->renderer, 50, 235, 165, 255);
+        SDL_RenderFillRect(state->renderer, &gem);
+
+        SDL_FRect shine = { gem.x + 5.0f, gem.y + 5.0f, COLLECTIBLE_SIZE - 10.0f, COLLECTIBLE_SIZE - 10.0f };
+        SDL_SetRenderDrawColor(state->renderer, 210, 255, 240, 255);
+        SDL_RenderFillRect(state->renderer, &shine);
+    }
+
+    /* 3. Joueurs */
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const PlayerState *p = &state->game.players[i];
         SDL_FRect body = {
@@ -133,12 +155,10 @@ static void render_minimap(const AppState *state) {
     float scale_x = MINIMAP_W / MAP_WIDTH;
     float scale_y = MINIMAP_H / MAP_HEIGHT;
 
-    /* Fond semi-transparent */
     SDL_FRect bg = { mm_x, mm_y, MINIMAP_W, MINIMAP_H };
     SDL_SetRenderDrawColor(state->renderer, 12, 16, 24, 210);
     SDL_RenderFillRect(state->renderer, &bg);
 
-    /* Tuiles sur la mini-map */
     float tile_w = TILE_SIZE * scale_x;
     float tile_h = TILE_SIZE * scale_y;
 
@@ -163,7 +183,21 @@ static void render_minimap(const AppState *state) {
         }
     }
 
-    /* Cadre représentant le champ de vision de la caméra actuelle */
+    /* Points des gemmes sur la mini-map */
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        const Collectible *item = &state->game.collectibles[i];
+        if (item->state == COLLECTIBLE_INACTIVE) continue;
+
+        SDL_FRect gdot = {
+            mm_x + (item->x + COLLECTIBLE_SIZE * 0.5f) * scale_x - 2.0f,
+            mm_y + (item->y + COLLECTIBLE_SIZE * 0.5f) * scale_y - 2.0f,
+            4.0f,
+            4.0f
+        };
+        SDL_SetRenderDrawColor(state->renderer, 50, 245, 175, 255);
+        SDL_RenderFillRect(state->renderer, &gdot);
+    }
+
     SDL_FRect cam_rect = {
         mm_x + state->cam_x * scale_x,
         mm_y + state->cam_y * scale_y,
@@ -173,7 +207,6 @@ static void render_minimap(const AppState *state) {
     SDL_SetRenderDrawColor(state->renderer, 255, 255, 255, 110);
     SDL_RenderRect(state->renderer, &cam_rect);
 
-    /* Points des joueurs */
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const PlayerState *p = &state->game.players[i];
         SDL_FRect dot = {
@@ -190,9 +223,50 @@ static void render_minimap(const AppState *state) {
         SDL_RenderFillRect(state->renderer, &dot);
     }
 
-    /* Bordure de la mini-map */
     SDL_SetRenderDrawColor(state->renderer, 160, 180, 210, 255);
     SDL_RenderRect(state->renderer, &bg);
+}
+
+static void render_hud(const AppState *state) {
+    /* Jauge de 10 gemmes en haut à gauche pour chaque joueur */
+    for (int p_idx = 0; p_idx < MAX_PLAYERS; p_idx++) {
+        float row_y = 16.0f + p_idx * 26.0f;
+
+        /* Pastille couleur du joueur */
+        SDL_FRect badge = { 16.0f, row_y, 18.0f, 18.0f };
+        if (p_idx == 0) SDL_SetRenderDrawColor(state->renderer, 70, 165, 255, 255);
+        else            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
+        SDL_RenderFillRect(state->renderer, &badge);
+
+        /* 10 emplacements de gemmes */
+        for (int s = 0; s < TARGET_SCORE; s++) {
+            SDL_FRect slot = { 42.0f + s * 22.0f, row_y, 18.0f, 18.0f };
+            if (s < state->game.players[p_idx].score) {
+                SDL_SetRenderDrawColor(state->renderer, 50, 235, 165, 255);
+                SDL_RenderFillRect(state->renderer, &slot);
+            } else {
+                SDL_SetRenderDrawColor(state->renderer, 160, 180, 210, 140);
+                SDL_RenderRect(state->renderer, &slot);
+            }
+        }
+    }
+
+    /* Bannière de victoire quand un joueur atteint 10 gemmes */
+    if (state->game.phase == PHASE_GAME_OVER) {
+        SDL_FRect banner = { SCREEN_W * 0.5f - 220.0f, SCREEN_H * 0.5f - 60.0f, 440.0f, 120.0f };
+        SDL_SetRenderDrawColor(state->renderer, 12, 16, 24, 235);
+        SDL_RenderFillRect(state->renderer, &banner);
+
+        if (state->game.winner == 0) {
+            SDL_SetRenderDrawColor(state->renderer, 70, 165, 255, 255);
+        } else {
+            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
+        }
+        SDL_RenderRect(state->renderer, &banner);
+
+        SDL_FRect crown = { SCREEN_W * 0.5f - 30.0f, SCREEN_H * 0.5f - 30.0f, 60.0f, 60.0f };
+        SDL_RenderFillRect(state->renderer, &crown);
+    }
 }
 
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
@@ -209,7 +283,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
         return SDL_APP_FAILURE;
     }
 
-    if (!SDL_CreateWindowAndRenderer("Platformer MP - Etape 4 (Carte & Mini-map)",
+    if (!SDL_CreateWindowAndRenderer("Platformer MP - Etape 5 (Gemmes & Score)",
                                      (int)SCREEN_W, (int)SCREEN_H, 0,
                                      &state->window, &state->renderer)) {
         SDL_Log("Erreur creation fenetre : %s", SDL_GetError());
@@ -243,6 +317,10 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
             update_camera(state, 0.0f, true);
         } else if (event->key.scancode == SDL_SCANCODE_TAB) {
             state->focus_player = 1 - state->focus_player;
+        } else if (event->key.scancode == SDL_SCANCODE_E) {
+            physics_eject_gems(&state->game, 0, 1);
+        } else if (event->key.scancode == SDL_SCANCODE_BACKSPACE) {
+            physics_eject_gems(&state->game, 1, 1);
         }
     }
     return SDL_APP_CONTINUE;
@@ -276,6 +354,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
 
     render_world(state);
     render_minimap(state);
+    render_hud(state);
 
     SDL_RenderPresent(state->renderer);
     return SDL_APP_CONTINUE;
