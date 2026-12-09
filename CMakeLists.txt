@@ -39,12 +39,13 @@ if(EMSCRIPTEN)
 
     # Deuxième cible : le noyau physique pur pour le serveur Node.js
     # Ne lie PAS SDL3 : garantit que src/shared reste 100 % indépendant
-    add_executable(physics_wasm ${SHARED_SOURCES})
+    add_executable(physics_wasm ${SHARED_SOURCES} src/shared/wasm_bridge.c)
     target_include_directories(physics_wasm PRIVATE src)
     target_link_options(physics_wasm PRIVATE
         "--no-entry"
         "-sMODULARIZE=1"
         "-sEXPORT_NAME=createPhysicsModule"
-        "-sEXPORTED_FUNCTIONS=['_physics_init','_physics_step','_malloc','_free']"
+        "-sEXPORTED_FUNCTIONS=['_physics_init','_physics_step','_physics_eject_gems','_wasm_gamestate_size','_wasm_get_gamestate','_wasm_get_inputs','_wasm_reset_game','_wasm_step','_wasm_set_input','_wasm_get_snapshot_buffer','_wasm_pack_snapshot','_malloc','_free']"
+        "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
     )
 endif()

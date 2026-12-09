@@ -1,0 +1,14 @@
+{
+  "name": "unbothered-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Serveur autoritaire Node.js (ws) pour Unbothered : salles privees par code a 4 caracteres + simulation physics_wasm a 60 Hz",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test_client.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -57,6 +57,8 @@ typedef enum {
 
 typedef struct {
     uint8_t buttons;
+    uint16_t target_x; /* coordonnées monde visées sur la mini-map (carte Météore, Étape 8) */
+    uint16_t target_y;
 } PlayerInput;
 
 typedef struct {
@@ -65,6 +67,8 @@ typedef struct {
     float vx;
     float vy;
     uint8_t score;
+    uint8_t card_id;      /* 0 = aucune carte en main (Étape 8) */
+    uint8_t status_flags; /* bits d'état temporaires : survoltage/brouillage/étourdi (Étape 8) */
     uint8_t on_ground;
     int8_t standing_on; /* -1 = aucun, 0 ou 1 = index du joueur sous ses pieds */
     int8_t facing;      /* -1 = gauche, 1 = droite */
