@@ -2,3 +2,4 @@ vendored/
 build-web/
 build-native/
 node_modules/
+tools/

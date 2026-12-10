@@ -27,7 +27,8 @@ static bool g_connected = false;
 #ifdef __EMSCRIPTEN__
 
 static bool ws_on_open(int event_type, const EmscriptenWebSocketOpenEvent *ev, void *user_data) {
-    (void)event_type; (void)ev; (void)user_data;
+    (void)event_type; (void)user_data;
+    if (ev->socket != g_socket) return true; /* événement d'une ancienne connexion */
     g_connected = true;
     if (g_handlers.on_open) g_handlers.on_open(g_handlers.ctx);
     return true;
@@ -35,6 +36,7 @@ static bool ws_on_open(int event_type, const EmscriptenWebSocketOpenEvent *ev, v
 
 static bool ws_on_message(int event_type, const EmscriptenWebSocketMessageEvent *ev, void *user_data) {
     (void)event_type; (void)user_data;
+    if (ev->socket != g_socket) return true; /* événement d'une ancienne connexion */
     if (ev->isText) {
         if (g_handlers.on_text) {
             g_handlers.on_text(g_handlers.ctx, (const char *)ev->data, (int)ev->numBytes);
@@ -48,13 +50,15 @@ static bool ws_on_message(int event_type, const EmscriptenWebSocketMessageEvent 
 }
 
 static bool ws_on_error(int event_type, const EmscriptenWebSocketErrorEvent *ev, void *user_data) {
-    (void)event_type; (void)ev; (void)user_data;
+    (void)event_type; (void)user_data;
+    if (ev->socket != g_socket) return true; /* événement d'une ancienne connexion */
     if (g_handlers.on_close) g_handlers.on_close(g_handlers.ctx, -1);
     return true;
 }
 
 static bool ws_on_close(int event_type, const EmscriptenWebSocketCloseEvent *ev, void *user_data) {
     (void)event_type; (void)user_data;
+    if (ev->socket != g_socket) return true; /* événement d'une ancienne connexion */
     g_connected = false;
     if (g_handlers.on_close) g_handlers.on_close(g_handlers.ctx, ev ? (int)ev->code : -1);
     return true;

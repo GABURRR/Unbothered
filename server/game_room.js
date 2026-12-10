@@ -28,7 +28,8 @@
 
 const crypto = require('crypto');
 const path = require('path');
-const createPhysicsModule = require(path.join('..', 'build-web', 'physics_wasm.js'));
+// Chemin relatif à ce fichier : le serveur se lance depuis n'importe quel dossier.
+const createPhysicsModule = require(path.join(__dirname, '..', 'build-web', 'physics_wasm.js'));
 
 const TICK_RATE = 60;
 const FIXED_DT = 1 / 60;

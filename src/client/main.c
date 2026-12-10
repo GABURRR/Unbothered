@@ -100,6 +100,25 @@ static void set_tab_title(const char *txt) {
         document.title = s;
     }, txt);
 }
+
+/**
+ * @brief Donne l'adresse du serveur de jeu présumée : la machine et le port de
+ *        la page ouverte, avec une connexion chiffrée si la page est en HTTPS.
+ *
+ * C'est l'adresse qui convient quand le serveur de jeu sert lui-même les pages,
+ * directement ou à travers un tunnel.
+ *
+ * @param out Tampon recevant l'adresse, terminée par un zéro.
+ * @param maxlen Taille du tampon, en octets.
+ */
+static void read_page_ws_url(char *out, int maxlen) {
+    EM_ASM({
+        var s = (location.protocol === "https:" ? "wss://" : "ws://") + location.host;
+        var n = Math.min(s.length, $1 - 1);
+        for (var i = 0; i < n; i++) HEAPU8[$0 + i] = s.charCodeAt(i);
+        HEAPU8[$0 + n] = 0;
+    }, out, maxlen);
+}
 #endif
 
 static void query_param(const char *qs, const char *key, char *out, int out_max) {
@@ -121,6 +140,19 @@ static void query_param(const char *qs, const char *key, char *out, int out_max)
 }
 
 /* --- Callbacks WebSocket (thread principal) --- */
+
+static void connect_ws_url(AppState *st); /* défini avec app_connect_default, plus bas */
+
+/** @brief Ramène le joueur à l'écran titre, hors ligne, avec un message explicatif. */
+static void go_title(AppState *st, const char *notice) {
+    st->online = 0;
+    st->started = 0;
+    st->room_code[0] = 0;
+    st->meteor_targeting = 0;
+    snprintf(st->notice, sizeof st->notice, "%s", notice);
+    st->ui_state = UI_TITLE;
+    ui_set_game_view(st);
+}
 
 static void on_net_open(void *ctx) {
     AppState *st = (AppState *)ctx;
@@ -172,14 +204,20 @@ static void on_net_text(void *ctx, const char *msg, int len) {
         update_camera(st, 0.0f, true);
         SDL_Log("[net] partie démarrée, joueur local = %d", st->local_player);
     } else if (strstr(buf, "\"type\":\"error\"")) {
-        SDL_Log("[net] erreur de salon, retour au titre");
-        st->online = 0;
-        st->started = 0;
-        st->ui_state = UI_TITLE;
+        /* Le serveur refuse la demande : on reste à l'écran titre en expliquant pourquoi. */
+        if (strstr(buf, "no_room")) {
+            go_title(st, "SALON INTROUVABLE : VERIFIEZ LE CODE");
+        } else if (strstr(buf, "room_full")) {
+            go_title(st, "CE SALON EST DEJA COMPLET");
+        } else {
+            go_title(st, "LE SERVEUR A RENCONTRE UNE ERREUR");
+        }
+        SDL_Log("[net] refus du serveur, retour au titre : %s", st->notice);
+        net_close();
     } else if (strstr(buf, "\"type\":\"opponent_left\"")) {
         SDL_Log("[net] l'adversaire a quitté la salle");
-        st->started = 0;
-        st->ui_state = UI_TITLE;
+        go_title(st, "L'ADVERSAIRE A QUITTE LA PARTIE");
+        net_close();
     }
 }
 
@@ -223,37 +261,81 @@ static void on_net_binary(void *ctx, const uint8_t *data, int len) {
 static void on_net_close(void *ctx, int code) {
     AppState *st = (AppState *)ctx;
     SDL_Log("[net] connexion fermée (code %d)", code);
-    if (st->online) {
-        st->online = 0;
-        st->started = 0;
-        st->ui_state = UI_TITLE;
+
+    if (!st->net_wanted) {
+        return; /* fermeture demandée par le joueur : rien à faire */
+    }
+
+    if (!st->online) {
+        /* Le serveur n'a confirmé aucun salon : la connexion n'a pas abouti. */
+#ifdef __EMSCRIPTEN__
+        if (st->ws_url_is_page) {
+            /* La page n'est peut-être pas servie par le serveur de jeu (autre
+             * programme, autre port). Une seule autre tentative : le port 8090
+             * de la machine qui sert la page. */
+            char hostname[64];
+            read_hostname(hostname, sizeof hostname);
+            snprintf(st->ws_url, sizeof st->ws_url, "ws://%s:8090", hostname);
+            st->ws_url_is_page = 0;
+            SDL_Log("[net] nouvelle tentative sur %s", st->ws_url);
+            connect_ws_url(st);
+            return;
+        }
+#endif
+        st->net_wanted = 0;
+        st->conn_failed = 1;
+        SDL_Log("[net] serveur injoignable");
+        return;
+    }
+
+    /* Coupure en cours de salon ou de partie. */
+    go_title(st, "CONNEXION PERDUE");
+    net_close();
+}
+
+/** @brief Ouvre la connexion vers l'adresse retenue dans l'état de l'application. */
+static void connect_ws_url(AppState *st) {
+    NetHandlers h = { st, on_net_open, on_net_text, on_net_binary, on_net_close };
+    net_set_handlers(&h);
+    if (net_connect(st->ws_url) == 0) {
+        SDL_Log("[net] connexion à %s (action=%s, code=%s)", st->ws_url, st->want_action, st->want_code);
+    } else {
+        SDL_Log("[net] échec de connexion à %s", st->ws_url);
+        st->net_wanted = 0;
+        st->conn_failed = 1;
     }
 }
 
-/* Connexion au serveur par défaut (ws://<hôte de la page>:8090) depuis les menus */
 void app_connect_default(AppState *st, const char *action, const char *code) {
 #ifdef __EMSCRIPTEN__
     if (!net_available()) {
         SDL_Log("[net] WebSocket non disponible dans ce navigateur");
+        st->conn_failed = 1;
         return;
     }
-    char hostname[64];
-    read_hostname(hostname, sizeof hostname);
-    char url[192];
-    snprintf(url, sizeof url, "ws://%s:8090", hostname);
     snprintf(st->want_action, sizeof st->want_action, "%s", action);
     snprintf(st->want_code, sizeof st->want_code, "%s", code);
-    NetHandlers h = { st, on_net_open, on_net_text, on_net_binary, on_net_close };
-    net_set_handlers(&h);
-    if (net_connect(url) == 0) {
-        SDL_Log("[net] connexion à %s (action=%s, code=%s)", url, action, code);
-    } else {
-        SDL_Log("[net] échec de connexion à %s", url);
+    st->conn_failed = 0;
+    st->notice[0] = 0;
+    st->net_wanted = 1;
+
+    /* Au premier essai, l'adresse est celle de la page ouverte. Si elle s'est
+     * révélée mauvaise, on garde celle trouvée ensuite (voir on_net_close). */
+    if (st->ws_url[0] == 0) {
+        read_page_ws_url(st->ws_url, sizeof st->ws_url);
+        st->ws_url_is_page = 1;
     }
+    connect_ws_url(st);
 #else
     (void)st; (void)action; (void)code;
     SDL_Log("[net] build natif : pas de serveur (utilise JOUER EN LOCAL)");
 #endif
+}
+
+void app_disconnect(AppState *st) {
+    st->net_wanted = 0;
+    st->conn_failed = 0;
+    net_close();
 }
 
 /**
@@ -326,13 +408,10 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
             snprintf(url, sizeof url, "ws://%s", host);
             snprintf(state->want_action, sizeof state->want_action, "%s", create[0] ? "create" : "join");
             snprintf(state->want_code, sizeof state->want_code, "%s", code);
-            NetHandlers h = { state, on_net_open, on_net_text, on_net_binary, on_net_close };
-            net_set_handlers(&h);
-            if (net_connect(url) == 0) {
-                SDL_Log("[net] connexion à %s (action=%s, code=%s)", url, state->want_action, state->want_code);
-            } else {
-                SDL_Log("[net] échec de connexion à %s", url);
-            }
+            snprintf(state->ws_url, sizeof state->ws_url, "%s", url);
+            state->ws_url_is_page = 0; /* adresse imposée par la page : pas d'autre tentative */
+            state->net_wanted = 1;
+            connect_ws_url(state);
         }
     }
 #endif

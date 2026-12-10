@@ -53,6 +53,11 @@ typedef struct {
     char room_code[8];        /**< Code du salon, terminé par un zéro ; vide hors salon. */
     char want_action[16];     /**< Action demandée à la connexion par la page : "create" ou "join". */
     char want_code[8];        /**< Code de salon attendu à la connexion par la page. */
+    char ws_url[192];         /**< Adresse du serveur de jeu retenue, terminée par un zéro ; vide tant qu'aucune connexion n'a été demandée. */
+    int ws_url_is_page;       /**< 1 tant que ws_url est l'adresse de la page ouverte (non encore vérifiée). */
+    int net_wanted;           /**< 1 si le joueur veut être connecté ; évite toute reconnexion après un retour volontaire au menu. */
+    int conn_failed;          /**< 1 si le serveur n'a pas pu être joint ; remis à 0 à la nouvelle tentative. */
+    char notice[96];          /**< Message affiché sur l'écran titre (départ de l'adversaire, connexion impossible...) ; vide si aucun. */
     /* --- Carte Frappe Météore --- */
     int meteor_targeting;    /**< 1 si la mini-map agrandie de ciblage est ouverte. */
     int targeting_player;    /**< Index du joueur qui choisit sa cible. */
@@ -92,15 +97,31 @@ typedef struct {
 } AppState;
 
 /**
- * @brief Connecte le client au serveur hébergé sur la machine qui sert la page.
+ * @brief Demande la connexion au serveur de jeu et mémorise l'action souhaitée.
  *
- * L'adresse utilisée est "ws://" suivi du nom de la machine qui sert la page,
- * puis du port 8090. En build natif, aucune connexion n'est tentée.
+ * L'adresse utilisée est, par défaut, celle de la page ouverte : une page servie
+ * en HTTPS donne une connexion chiffrée (wss://), les autres une connexion
+ * simple (ws://). Cela suffit si la page est servie par le serveur de jeu
+ * lui-même, y compris à travers un tunnel. Si la page est servie par un autre
+ * programme sur un autre port, une seconde tentative a lieu vers le port 8090
+ * de la même machine (voir main.c).
  *
- * @param st État de l'application, qui mémorise l'action demandée.
+ * En build natif, aucune connexion n'est tentée.
+ *
+ * @param st État de l'application.
  * @param action "create" pour créer un salon, "join" pour en rejoindre un.
  * @param code Code du salon à rejoindre ; ignoré pour "create".
  */
 void app_connect_default(AppState *st, const char *action, const char *code);
+
+/**
+ * @brief Ferme la connexion au serveur et ramène le jeu hors ligne.
+ *
+ * Contrairement à une coupure subie, cette fermeture est volontaire : elle ne
+ * déclenche aucune reconnexion.
+ *
+ * @param st État de l'application.
+ */
+void app_disconnect(AppState *st);
 
 #endif

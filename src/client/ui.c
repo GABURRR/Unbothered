@@ -81,6 +81,17 @@ void ui_init(AppState *st) {
     audio_music("music_muffled"); /* musique étouffée hors jeu */
 }
 
+/** @brief Quitte volontairement le mode en ligne : ferme la connexion et ramène à l'écran titre. */
+static void leave_online(AppState *st) {
+    app_disconnect(st);
+    st->online = 0;
+    st->started = 0;
+    st->room_code[0] = 0;
+    st->notice[0] = 0;
+    st->meteor_targeting = 0;
+    st->ui_state = UI_TITLE;
+}
+
 /* ---------- géométrie des boutons (relative à la zone de vue) ---------- */
 
 static float view_cx(const AppState *st) {
@@ -161,6 +172,7 @@ int ui_handle_event(AppState *st, SDL_Event *ev) {
                 audio_play("click");
                 st->online = 0;
                 st->started = 0;
+                st->notice[0] = 0;
                 physics_init(&st->game);
                 st->ui_state = UI_GAME;
                 ui_set_game_view(st);
@@ -197,19 +209,14 @@ int ui_handle_event(AppState *st, SDL_Event *ev) {
             }
             if (ev->key.scancode == SDL_SCANCODE_ESCAPE) {
                 audio_play("click");
-                net_close();
-                st->online = 0;
-                st->ui_state = UI_TITLE;
+                leave_online(st);
                 return 1;
             }
         }
         if (ev->type == SDL_EVENT_KEY_DOWN && st->lobby_mode == 0 &&
             ev->key.scancode == SDL_SCANCODE_ESCAPE) {
             audio_play("click");
-            net_close();
-            st->online = 0;
-            st->room_code[0] = 0;
-            st->ui_state = UI_TITLE;
+            leave_online(st);
             return 1;
         }
         return 0;
@@ -252,11 +259,7 @@ int ui_handle_event(AppState *st, SDL_Event *ev) {
             }
             if (in_rect(st->mouse_x, st->mouse_y, over_button(st, 1))) { /* QUITTER */
                 audio_play("click");
-                net_close();
-                st->online = 0;
-                st->started = 0;
-                st->room_code[0] = 0;
-                st->ui_state = UI_TITLE;
+                leave_online(st);
                 ui_set_game_view(st);
                 audio_music("music_muffled");
                 return 1;
@@ -422,6 +425,11 @@ static void ui_render_title(AppState *st) {
 
     draw_text_centered(r, cx, top + st->view_h - 34.0f, 1, 110, 118, 135,
                        "ZQSD OU FLECHES: SE DEPLACER - ESPACE: SAUTER");
+
+    /* Message à la suite d'un événement (départ de l'adversaire, coupure...) */
+    if (st->notice[0]) {
+        draw_text_centered(r, cx, top + st->view_h - 78.0f, 2, 255, 200, 90, st->notice);
+    }
 }
 
 static void ui_render_lobby(AppState *st) {
@@ -433,7 +441,12 @@ static void ui_render_lobby(AppState *st) {
     SDL_FRect scr = { st->view_ox, st->view_oy, st->view_w, st->view_h };
     SDL_RenderFillRect(r, &scr);
 
-    if (st->lobby_mode == 0) {
+    if (st->conn_failed) {
+        draw_text_centered(r, cx, top + 300.0f, 3, 255, 110, 90, "IMPOSSIBLE DE JOINDRE LE SERVEUR");
+        draw_text_centered(r, cx, top + 350.0f, 2, 160, 168, 185,
+                           "LANCEZ LE SERVEUR DE JEU PUIS RECOMMENCEZ");
+        draw_text_centered(r, cx, top + 385.0f, 2, 120, 128, 145, "ECHAP POUR REVENIR");
+    } else if (st->lobby_mode == 0) {
         draw_text_centered(r, cx, top + 90.0f, 4, 200, 205, 220, "VOTRE SALON");
         draw_text_centered(r, cx, top + 180.0f, 12, 255, 220, 80, st->room_code);
         draw_text_centered(r, cx, top + 330.0f, 2, 160, 168, 185,

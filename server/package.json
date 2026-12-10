@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test_client.js"
+    "test": "node test_client.js",
+    "test:pages": "node test_pages.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
