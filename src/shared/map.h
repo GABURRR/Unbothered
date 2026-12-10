@@ -24,4 +24,8 @@ void map_init(TileMap *map);
 uint8_t map_get_tile(const TileMap *map, int col, int row);
 void map_get_spawn_point(int index, float item_size, float *out_x, float *out_y);
 
+/* Renvoie le y du dessus de la première surface (solide ou passerelle) située
+ * sous y_hint à la colonne de x — utilisé pour poser la zone de la Frappe Météore. */
+float map_ground_y(const TileMap *map, float x, float y_hint);
+
 #endif

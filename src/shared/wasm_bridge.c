@@ -93,4 +93,62 @@ void wasm_pack_snapshot(uint8_t *out) {
         put_u8(out, off + 9, c->state);
         off += 10;
     }
+
+    /* --- Extension Étape 7 : état complet rejouable pour la réconciliation --- */
+    put_u32(out, SNAP_OFF_RNG, g_state.rng_state);
+    put_u16(out, SNAP_OFF_SPAWN_TIMER, g_state.spawn_timer);
+    put_u8(out, SNAP_OFF_WINNER, (uint8_t)g_state.winner);
+
+    size_t ext = SNAP_OFF_PLAYERS_EXT;
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        put_u8(out, ext++, g_state.players[i].on_ground);
+        put_u8(out, ext++, (uint8_t)g_state.players[i].standing_on);
+    }
+
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        put_u8(out, SNAP_OFF_INPUTS + i, g_inputs[i].buttons);
+    }
+
+    ext = SNAP_OFF_COLLECT_EXT;
+    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
+        const Collectible *c = &g_state.collectibles[i];
+        put_f32(out, ext + 0, c->vx);
+        put_f32(out, ext + 4, c->vy);
+        put_u16(out, ext + 8, c->pickup_timer);
+        put_u8(out, ext + 10, (uint8_t)c->spawn_index);
+        ext += 11;
+    }
+
+    /* --- Extension Étape 8 : timers d'effets, projectiles, zones --- */
+    ext = SNAP_OFF_P_TIMERS;
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        put_u16(out, ext + 0, g_state.players[i].t_survoltage);
+        put_u16(out, ext + 2, g_state.players[i].t_brouillage);
+        put_u16(out, ext + 4, g_state.players[i].t_stun);
+        put_u16(out, ext + 6, g_state.players[i].kb_cd);
+        ext += 8;
+    }
+
+    ext = SNAP_OFF_PROJECTILES;
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        const Projectile *pr = &g_state.projectiles[i];
+        put_f32(out, ext + 0, pr->x);
+        put_f32(out, ext + 4, pr->y);
+        put_f32(out, ext + 8, pr->vx);
+        put_u8(out, ext + 12, pr->active);
+        put_u8(out, ext + 13, pr->bounces);
+        put_u8(out, ext + 14, (uint8_t)pr->owner);
+        ext += 15;
+    }
+
+    ext = SNAP_OFF_ZONES;
+    for (int i = 0; i < MAX_ZONES; i++) {
+        const Zone *z = &g_state.zones[i];
+        put_f32(out, ext + 0, z->x);
+        put_f32(out, ext + 4, z->y);
+        put_u16(out, ext + 8, z->timer);
+        put_u8(out, ext + 10, z->state);
+        put_u8(out, ext + 11, (uint8_t)z->owner);
+        ext += 12;
+    }
 }

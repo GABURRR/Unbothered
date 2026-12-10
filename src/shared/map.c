@@ -1,4 +1,5 @@
 #include "map.h"
+#include <math.h>
 #include <string.h>
 
 /* Coordonnées en tuiles (colonne, ligne) juste au-dessus des plateformes */
@@ -96,4 +97,27 @@ void map_get_spawn_point(int index, float item_size, float *out_x, float *out_y)
 
     *out_x = col * TILE_SIZE + (TILE_SIZE - item_size) * 0.5f;
     *out_y = (row + 1.0f) * TILE_SIZE - item_size;
+}
+
+float map_ground_y(const TileMap *map, float x, float y_hint) {
+    int c = (int)floorf(x / TILE_SIZE);
+    if (c < 0) c = 0;
+    if (c >= MAP_COLS) c = MAP_COLS - 1;
+
+    int r_start;
+    if (y_hint > 0.0f) {
+        r_start = (int)floorf(y_hint / TILE_SIZE);
+    } else {
+        r_start = MAP_ROWS - 2; /* juste au-dessus du sol, pour éviter le plafond */
+    }
+    if (r_start < 0) r_start = 0;
+    if (r_start >= MAP_ROWS) r_start = MAP_ROWS - 1;
+
+    for (int r = r_start; r < MAP_ROWS; r++) {
+        uint8_t t = map->tiles[r][c];
+        if (t == TILE_SOLID || t == TILE_PLATFORM) {
+            return r * TILE_SIZE;
+        }
+    }
+    return (MAP_ROWS - 1) * TILE_SIZE;
 }

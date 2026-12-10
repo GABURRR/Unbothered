@@ -38,12 +38,17 @@ function parseSnapshot(buf) {
       vy: buf.readFloatLE(o + 12),
       score: buf.readUInt8(o + 16),
       facing: buf.readInt8(o + 19),
+      onGround: buf.readUInt8(137 + i * 2),
+      standingOn: buf.readInt8(138 + i * 2),
     });
   }
   let gems = 0;
+  let cards = 0;
   for (let i = 0; i < 8; i++) {
     const o = 50 + i * 10;
-    if (buf.readUInt8(o + 8) === 1 && buf.readUInt8(o + 9) !== 0) gems++;
+    if (buf.readUInt8(o + 9) === 0) continue;
+    if (buf.readUInt8(o + 8) === 1) gems++;
+    if (buf.readUInt8(o + 8) === 2) cards++;
   }
   return {
     msgType: buf.readUInt8(0),
@@ -52,6 +57,14 @@ function parseSnapshot(buf) {
     ackTick: buf.readUInt32LE(6),
     players,
     gems,
+    cards,
+    // extension Étape 7 (réconciliation)
+    size: buf.length,
+    rngState: buf.readUInt32LE(130),
+    spawnTimer: buf.readUInt16LE(134),
+    winner: buf.readInt8(136),
+    lastButtons: [buf.readUInt8(141), buf.readUInt8(142)],
+    gem0Vy: buf.readFloatLE(143 + 4),
   };
 }
 
@@ -72,6 +85,8 @@ async function run() {
   let sawGems = 0;
   let tickA = 0;
   let tickB = 0;
+  let aSnap = null;
+  let bSnap = null;
   const failures = [];
 
   const check = (cond, label) => {
@@ -100,9 +115,10 @@ async function run() {
     const s = parseSnapshot(data);
     aSnapCount++;
     aLastAck = s.ackTick;
+    aSnap = s;
     if (aStartX === null) aStartX = s.players[aPlayer].x;
     aLastX = s.players[aPlayer].x;
-    sawGems = Math.max(sawGems, s.gems);
+    sawGems = Math.max(sawGems, s.gems + s.cards);
   });
 
   B.on('message', (data, isBinary) => {
@@ -122,6 +138,7 @@ async function run() {
     const s = parseSnapshot(data);
     bSnapCount++;
     bLastAck = s.ackTick;
+    bSnap = s;
   });
 
   // A crée la salle
@@ -153,7 +170,15 @@ async function run() {
   check(aLastAck > 0 && aLastAck >= tickA - 5, `ack_tick de A avance (ack=${aLastAck}, dernier tick envoyé=${tickA})`);
   check(bLastAck > 0 && bLastAck >= tickB - 5, `ack_tick de B avance (ack=${bLastAck}, dernier tick envoyé=${tickB})`);
   check(aStartX !== null && Math.abs(aLastX - aStartX) > 50, `le joueur A a bougé (x: ${aStartX?.toFixed(1)} -> ${aLastX?.toFixed(1)})`);
-  check(sawGems >= 3, `des gemmes apparaissent dans les snapshots (max vu: ${sawGems})`);
+  check(sawGems >= 3, `collectibles (gemmes+cartes) présents dans les snapshots (max vu: ${sawGems})`);
+
+  // --- Extension Étape 7 : champs de réconciliation présents et cohérents ---
+  check(aSnap && aSnap.size === 355, `snapshot fait 355 octets (reçu: ${aSnap?.size})`);
+  check(aSnap && aSnap.rngState !== 0, `rng_state présent dans le snapshot (${aSnap?.rngState})`);
+  check(aSnap && bSnap && aSnap.rngState === bSnap.rngState, `les 2 clients voient le même rng_state (${aSnap?.rngState} vs ${bSnap?.rngState})`);
+  check(aSnap && aSnap.players[0].onGround === 1, `p0.on_ground=1 au sol (reçu: ${aSnap?.players[0].onGround})`);
+  check(aSnap && (aSnap.lastButtons[0] & BTN_RIGHT) !== 0, `derniers boutons p0 = RIGHT dans le snapshot (reçu: ${aSnap?.lastButtons[0]})`);
+  check(aSnap && (aSnap.lastButtons[1] & BTN_LEFT) !== 0, `derniers boutons p1 = LEFT dans le snapshot (reçu: ${aSnap?.lastButtons[1]})`);
 
   A.close();
   B.close();

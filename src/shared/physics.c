@@ -82,12 +82,15 @@ static void spawn_periodic_gem(GameState *state) {
     float sx, sy;
     map_get_spawn_point(chosen_spawn, COLLECTIBLE_SIZE, &sx, &sy);
 
+    /* 70 % gemmes, 30 % cartes de compétence (Étape 8) */
+    uint8_t ctype = (rng_next(state) % 10u < CARD_SPAWN_CHANCE) ? COLLECTIBLE_CARD : COLLECTIBLE_GEM;
+
     state->collectibles[slot] = (Collectible){
         .x = sx,
         .y = sy,
         .vx = 0.0f,
         .vy = 0.0f,
-        .type = COLLECTIBLE_GEM,
+        .type = ctype,
         .state = COLLECTIBLE_STATIC,
         .pickup_timer = 0,
         .spawn_index = (int8_t)chosen_spawn
@@ -242,6 +245,9 @@ static void update_collectibles(GameState *state, float dt) {
                             state->phase = PHASE_GAME_OVER;
                             state->winner = (int8_t)p_idx;
                         }
+                    } else if (item->type == COLLECTIBLE_CARD) {
+                        /* Ramasser une carte remplace l'ancienne ; id tiré au hasard (RNG déterministe) */
+                        p->card_id = (uint8_t)(1 + (rng_next(state) % CARD_COUNT));
                     }
                     item->type = COLLECTIBLE_NONE;
                     item->state = COLLECTIBLE_INACTIVE;
@@ -291,6 +297,172 @@ void physics_eject_gems(GameState *state, int player_idx, int count) {
     }
 }
 
+/* --- Étape 8 : compétences --- */
+
+/* Active la carte en main du joueur i (consommée sauf Météore sans cible valide) */
+static void apply_card(GameState *state, int i, const PlayerInput *in) {
+    PlayerState *p = &state->players[i];
+    if (!(in->buttons & BTN_USE_CARD)) return;
+    if (p->card_id == CARD_NONE) return;
+    if (p->status_flags & STATUS_STUN) return;
+
+    switch (p->card_id) {
+    case CARD_SURVOLTAGE:
+        p->status_flags |= STATUS_SURVOLTAGE;
+        p->t_survoltage = SURVOLTAGE_TICKS;
+        p->card_id = CARD_NONE;
+        break;
+
+    case CARD_BROUILLAGE: {
+        int other = 1 - i;
+        state->players[other].status_flags |= STATUS_BROUILLAGE;
+        state->players[other].t_brouillage = BROUILLAGE_TICKS;
+        p->card_id = CARD_NONE;
+        break;
+    }
+
+    case CARD_ONDE_CHOC: {
+        int slot = -1;
+        for (int k = 0; k < MAX_PROJECTILES; k++) {
+            if (!state->projectiles[k].active) { slot = k; break; }
+        }
+        if (slot >= 0) {
+            state->projectiles[slot] = (Projectile){
+                .x = p->x + (p->facing > 0 ? PLAYER_W : -PROJECTILE_W),
+                .y = p->y + PLAYER_H * 0.5f - PROJECTILE_H * 0.5f,
+                .vx = (p->facing > 0 ? 1.0f : -1.0f) * PROJECTILE_SPEED,
+                .life = PROJECTILE_LIFE,
+                .active = 1,
+                .bounces = 0,
+                .owner = (int8_t)i
+            };
+        }
+        p->card_id = CARD_NONE;
+        break;
+    }
+
+    case CARD_METEORE: {
+        /* Sans cible (clic mini-map) : on ne consomme pas la carte */
+        if (in->target_x == 0 && in->target_y == 0) return;
+        if (in->target_x >= MAP_WIDTH) return;
+
+        int slot = -1;
+        for (int k = 0; k < MAX_ZONES; k++) {
+            if (state->zones[k].state == 0) { slot = k; break; }
+        }
+        if (slot >= 0) {
+            float gx = in->target_x;
+            float gy = map_ground_y(&state->map, gx, (float)in->target_y);
+            state->zones[slot] = (Zone){
+                .x = gx,
+                .y = gy,
+                .timer = METEOR_ALERT_TICKS,
+                .state = 1, /* alerte */
+                .owner = (int8_t)i
+            };
+        }
+        p->card_id = CARD_NONE;
+        break;
+    }
+
+    default:
+        break;
+    }
+}
+
+/* Projectiles de l'Onde de choc : déplacement, 1 rebond sur mur, touche joueur */
+static void update_projectiles(GameState *state, float dt) {
+    for (int k = 0; k < MAX_PROJECTILES; k++) {
+        Projectile *pr = &state->projectiles[k];
+        if (!pr->active) continue;
+
+        if (pr->life > 0) {
+            pr->life--;
+        } else {
+            pr->active = 0;
+            continue;
+        }
+
+        pr->x += pr->vx * dt;
+
+        int c_min = (int)floorf(pr->x / TILE_SIZE);
+        int c_max = (int)floorf((pr->x + PROJECTILE_W - 0.001f) / TILE_SIZE);
+        int r_min = (int)floorf(pr->y / TILE_SIZE);
+        int r_max = (int)floorf((pr->y + PROJECTILE_H - 0.001f) / TILE_SIZE);
+
+        bool hit = false;
+        for (int r = r_min; r <= r_max && !hit; r++) {
+            for (int c = c_min; c <= c_max && !hit; c++) {
+                if (map_get_tile(&state->map, c, r) == TILE_SOLID) {
+                    if (pr->vx > 0.0f) pr->x = c * TILE_SIZE - PROJECTILE_W;
+                    else                pr->x = (c + 1) * TILE_SIZE;
+                    hit = true;
+                }
+            }
+        }
+        if (hit) {
+            pr->bounces++;
+            pr->vx = -pr->vx;
+            if (pr->bounces > 1) {
+                pr->active = 0;
+                continue;
+            }
+        }
+
+        for (int i = 0; i < MAX_PLAYERS; i++) {
+            if (i == pr->owner) continue;
+            PlayerState *p = &state->players[i];
+            if (aabb_overlap(pr->x, pr->y, PROJECTILE_W, PROJECTILE_H,
+                             p->x, p->y, PLAYER_W, PLAYER_H)) {
+                p->status_flags |= STATUS_STUN;
+                p->t_stun = STUN_TICKS;
+                physics_eject_gems(state, i, 1);
+                pr->active = 0;
+                break;
+            }
+        }
+    }
+}
+
+/* Zones de la Frappe Météore : alerte 1,0 s -> explosion (rayon 96 px, 2 gemmes) */
+static void update_zones(GameState *state) {
+    for (int k = 0; k < MAX_ZONES; k++) {
+        Zone *z = &state->zones[k];
+        if (z->state == 0) continue;
+
+        if (z->timer > 0) z->timer--;
+        if (z->timer != 0) continue;
+
+        if (z->state == 1) {
+            z->state = 2; /* explosion */
+            z->timer = METEOR_EXPLODE_TICKS;
+            for (int i = 0; i < MAX_PLAYERS; i++) {
+                PlayerState *p = &state->players[i];
+                float cx = p->x + PLAYER_W * 0.5f;
+                float cy = p->y + PLAYER_H * 0.5f;
+                float dx = cx - z->x;
+                float dy = cy - z->y;
+                if (sqrtf(dx * dx + dy * dy) <= METEOR_RADIUS) {
+                    physics_eject_gems(state, i, 2);
+                }
+            }
+        } else {
+            z->state = 0; /* fin de l'explosion */
+        }
+    }
+}
+
+/* Décrémente les timers d'effets et nettoie les flags */
+static void tick_status_timers(GameState *state) {
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        PlayerState *p = &state->players[i];
+        if (p->t_survoltage > 0 && --p->t_survoltage == 0) p->status_flags &= (uint8_t)~STATUS_SURVOLTAGE;
+        if (p->t_brouillage > 0 && --p->t_brouillage == 0) p->status_flags &= (uint8_t)~STATUS_BROUILLAGE;
+        if (p->t_stun > 0 && --p->t_stun == 0)             p->status_flags &= (uint8_t)~STATUS_STUN;
+        if (p->kb_cd > 0) p->kb_cd--;
+    }
+}
+
 void physics_init(GameState *state) {
     memset(state, 0, sizeof(GameState));
     state->tick = 0;
@@ -336,6 +508,26 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         return;
     }
 
+    /* Entrées effectives : étourdi = aucun input, brouillage = G/D inversés (Étape 8) */
+    PlayerInput eff[MAX_PLAYERS];
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        eff[i] = inputs[i];
+        const PlayerState *p = &state->players[i];
+        if (p->status_flags & STATUS_STUN) {
+            eff[i].buttons = 0;
+        } else if (p->status_flags & STATUS_BROUILLAGE) {
+            uint8_t b = eff[i].buttons;
+            uint8_t l = (b & BTN_LEFT) ? BTN_RIGHT : 0;
+            uint8_t r = (b & BTN_RIGHT) ? BTN_LEFT : 0;
+            eff[i].buttons = (uint8_t)((b & (uint8_t)~(BTN_LEFT | BTN_RIGHT)) | l | r);
+        }
+    }
+
+    /* Activation des cartes en main (Étape 8) */
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        apply_card(state, i, &eff[i]);
+    }
+
     float prev_y[MAX_PLAYERS];
 
     /* 1. Entraînement horizontal si un joueur est sur la tête de l'autre */
@@ -349,7 +541,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
     /* 2. Déplacement horizontal + collisions murs */
     for (int i = 0; i < MAX_PLAYERS; i++) {
         PlayerState *p = &state->players[i];
-        uint8_t btn = inputs[i].buttons;
+        uint8_t btn = eff[i].buttons;
 
         float dir = 0.0f;
         if (btn & BTN_LEFT)  dir -= 1.0f;
@@ -358,7 +550,11 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         if (dir != 0.0f) {
             p->facing = (dir > 0.0f) ? 1 : -1;
             float accel = GROUND_ACCEL * (p->on_ground ? 1.0f : AIR_CONTROL);
-            p->vx = move_toward(p->vx, dir * MAX_RUN_SPEED, accel * dt);
+            float max_speed = MAX_RUN_SPEED;
+            if (p->status_flags & STATUS_SURVOLTAGE) {
+                max_speed *= SURVOLTAGE_MULT; /* +45 % pendant 3,0 s */
+            }
+            p->vx = move_toward(p->vx, dir * max_speed, accel * dt);
         } else if (p->on_ground) {
             p->vx = move_toward(p->vx, 0.0f, GROUND_FRICTION * dt);
         } else {
@@ -405,6 +601,19 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
             resolve_solid_tiles_x(p0, &state->map);
             resolve_solid_tiles_x(p1, &state->map);
         }
+
+        /* Survoltage (Étape 8) : percuter l'adversaire le projette en arrière + 1 gemme éjectée */
+        for (int i = 0; i < MAX_PLAYERS; i++) {
+            int other = 1 - i;
+            PlayerState *att = &state->players[i];
+            PlayerState *def = &state->players[other];
+            if ((att->status_flags & STATUS_SURVOLTAGE) && def->kb_cd == 0) {
+                float dir = (def->x >= att->x) ? 1.0f : -1.0f;
+                def->vx = dir * KNOCKBACK_SPEED;
+                def->kb_cd = KNOCKBACK_COOLDOWN;
+                physics_eject_gems(state, other, 1);
+            }
+        }
     }
 
     /* 4. Saut, gravité et collisions verticales avec le décor */
@@ -412,7 +621,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         PlayerState *p = &state->players[i];
         prev_y[i] = p->y;
 
-        if ((inputs[i].buttons & BTN_JUMP) && p->on_ground) {
+        if ((eff[i].buttons & BTN_JUMP) && p->on_ground) {
             p->vy = JUMP_IMPULSE;
         }
 
@@ -425,7 +634,7 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
         }
 
         p->y += p->vy * dt;
-        bool drop_through = (inputs[i].buttons & BTN_DOWN) != 0;
+        bool drop_through = (eff[i].buttons & BTN_DOWN) != 0;
         resolve_tiles_y(p, &state->map, prev_y[i], drop_through);
     }
 
@@ -466,6 +675,11 @@ void physics_step(GameState *state, const PlayerInput inputs[MAX_PLAYERS], float
 
     /* 7. Mise à jour physique et ramassage des collectibles */
     update_collectibles(state, dt);
+
+    /* 8. Projectiles (Onde de choc), zones (Frappe Météore), timers d'effets (Étape 8) */
+    update_projectiles(state, dt);
+    update_zones(state);
+    tick_status_timers(state);
 
     state->tick++;
 }

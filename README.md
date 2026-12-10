@@ -8,4 +8,10 @@ emcmake cmake -B build-web
 cmake --build build-web
 emrun --port 8080 build-web/
 
-http://localhost:8080/game_client.html
+node server\server.js
+
+python -m http.server 8080 -d build-web
+
+http://localhost:8080/game_client.html?create=1
+
+http://localhost:8080/game_client.html?code=xxxx

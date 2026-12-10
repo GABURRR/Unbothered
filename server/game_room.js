@@ -15,13 +15,15 @@
  *     [2..3] uint16 client_tick
  *     [4..5] uint16 target_x
  *     [6..7] uint16 target_y
- *   Serveur -> Client, SnapshotPacket (130 octets, voir wasm_bridge.h) :
+ *   Serveur -> Client, SnapshotPacket (355 octets, voir wasm_bridge.h) :
  *     [0]    uint8  msg_type = 2
  *     [1]    uint8  phase
  *     [2..5] uint32 server_tick
  *     [6..9] uint32 ack_tick
  *     [10..] 2 joueurs x 20 octets (x,y,vx,vy,score,card_id,status_flags,facing)
  *     [50..] 8 collectibles x 10 octets (x,y,type,state)
+ *     [130..] extension réconciliation (rng, spawn_timer, winner, on_ground,
+ *             derniers boutons, vx/vy/pickup_timer des collectibles)
  */
 
 const crypto = require('crypto');
@@ -33,7 +35,7 @@ const FIXED_DT = 1 / 60;
 const SNAPSHOT_EVERY_N_TICKS = 2; // 60 Hz / 2 = 30 Hz
 const INPUT_MSG_TYPE = 1;
 const SNAPSHOT_MSG_TYPE = 2;
-const SNAPSHOT_SIZE = 130;
+const SNAPSHOT_SIZE = 355; // doit correspondre à SNAPSHOT_SIZE dans src/shared/wasm_bridge.h
 const MAX_PLAYERS = 2;
 
 /* Alphabet sans caractères ambigus (pas de 0/O, 1/I/L) */

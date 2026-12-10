@@ -20,6 +20,7 @@ set(SHARED_SOURCES
 
 set(CLIENT_SOURCES
     src/client/main.c
+    src/client/network.c
     ${SHARED_SOURCES}
 )
 

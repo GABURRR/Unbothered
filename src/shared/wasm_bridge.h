@@ -30,17 +30,41 @@ void wasm_step(float dt);
 void wasm_set_input(int player_idx, uint8_t buttons, uint16_t target_x, uint16_t target_y);
 
 /*
- * Snapshot binaire serveur -> client (protocole figé, little-endian), 130 octets :
+ * Snapshot binaire serveur -> client (little-endian), 231 octets :
  *   [0]      uint8  msg_type = SNAPSHOT_MSG_TYPE (2)
  *   [1]      uint8  phase (PHASE_LOBBY/PLAYING/GAME_OVER)
  *   [2..5]   uint32 server_tick
  *   [6..9]   uint32 ack_tick (dernier client_tick reçu de CE client)
- *   [10..]   2 joueurs x 20 octets : float x, y, vx, vy, uint8 score, card_id,
- *            status_flags, int8 facing
- *   [50..]   8 collectibles x 10 octets : float x, y, uint8 type, uint8 state
+ *   [10..29] joueur 0 : float x, y, vx, vy, uint8 score, card_id,
+ *            status_flags, int8 facing                      (20 octets)
+ *   [30..49] joueur 1 : idem                                (20 octets)
+ *   [50..129] 8 collectibles : float x, y, uint8 type, uint8 state (10 octets chacun)
+ *   --- extension Étape 7 (réconciliation exacte côté client) ---
+ *   [130..133] uint32 rng_state
+ *   [134..135] uint16 spawn_timer
+ *   [136]      int8  winner
+ *   [137..140] uint8 p0.on_ground, int8 p0.standing_on,
+ *              uint8 p1.on_ground, int8 p1.standing_on
+ *   [141..142] uint8 derniers boutons reçus des joueurs 0 et 1
+ *   [143..230] 8 collectibles x 11 octets : float vx, float vy,
+ *              uint16 pickup_timer, int8 spawn_index
+ *   --- extension Étape 8 (cartes, projectiles, zones) ---
+ *   [231..246] 2 joueurs x 4 x uint16 : t_survoltage, t_brouillage, t_stun, kb_cd
+ *   [247..306] 4 projectiles x 15 octets : float x, y, vx, u8 active, u8 bounces,
+ *              i8 owner
+ *   [307..354] 4 zones x 12 octets : float x, y, uint16 timer, u8 state, i8 owner
  */
 #define SNAPSHOT_MSG_TYPE 2
-#define SNAPSHOT_SIZE     130
+#define SNAP_OFF_RNG          130
+#define SNAP_OFF_SPAWN_TIMER  134
+#define SNAP_OFF_WINNER       136
+#define SNAP_OFF_PLAYERS_EXT  137 /* 4 octets */
+#define SNAP_OFF_INPUTS       141 /* 2 octets */
+#define SNAP_OFF_COLLECT_EXT  143 /* 8 x 11 octets */
+#define SNAP_OFF_P_TIMERS     231 /* 2 x 4 x u16 = 16 octets */
+#define SNAP_OFF_PROJECTILES  247 /* 4 x 15 octets */
+#define SNAP_OFF_ZONES        307 /* 4 x 12 octets */
+#define SNAPSHOT_SIZE         355
 
 /* Buffer statique interne : aucun malloc côté JS pour lire le snapshot */
 uint8_t *wasm_get_snapshot_buffer(void);
