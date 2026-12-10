@@ -1,3 +1,7 @@
+/**
+ * @file audio.c
+ * @brief Lecture des sons : mixage de la musique, des bruitages et des effets calculés (voir audio.h).
+ */
 #include "audio.h"
 
 #include <math.h>

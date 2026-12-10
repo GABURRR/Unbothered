@@ -1,3 +1,7 @@
+/**
+ * @file assets.c
+ * @brief Recherche des fichiers de ressources (voir assets.h).
+ */
 #include "assets.h"
 
 #include <stdio.h>

@@ -1,3 +1,7 @@
+/**
+ * @file font.c
+ * @brief Dessin du texte avec la police bitmap (voir font.h).
+ */
 #include "font.h"
 
 #include <string.h>

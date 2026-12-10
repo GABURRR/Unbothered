@@ -1,3 +1,7 @@
+/**
+ * @file render.c
+ * @brief Dessin du monde, de la mini-map, du HUD et des effets (voir render.h).
+ */
 #include "client/render.h"
 
 #include <stdlib.h>

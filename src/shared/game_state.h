@@ -4,6 +4,16 @@
 #include <stdint.h>
 #include "map.h"
 
+/**
+ * @file game_state.h
+ * @brief Constantes de jeu et structures d'état partagées par le client et le serveur.
+ *
+ * Tout ce qui décrit une partie (GameState) et les entrées des joueurs
+ * (PlayerInput) est défini ici. Ces structures circulent entre le client et le
+ * serveur sous forme binaire : voir wasm_bridge.h pour la mise en page.
+ * Ce fichier ne dépend pas de SDL.
+ */
+
 /* Cadence de simulation fixe (60 Hz) */
 #define TICK_RATE              60
 #define FIXED_DT               (1.0f / 60.0f)
@@ -37,16 +47,18 @@
 #define BTN_USE_CARD           (1 << 3)
 #define BTN_DOWN               (1 << 4)
 
+/** @brief Phase d'une partie. */
 typedef enum {
-    PHASE_LOBBY     = 0,
-    PHASE_PLAYING   = 1,
-    PHASE_GAME_OVER = 2
+    PHASE_LOBBY     = 0, /**< Partie non démarrée. */
+    PHASE_PLAYING   = 1, /**< Partie en cours : la simulation avance. */
+    PHASE_GAME_OVER = 2  /**< Un joueur a atteint TARGET_SCORE : la simulation est arrêtée. */
 } GamePhase;
 
+/** @brief Nature d'un collectible apparaissant sur la carte. */
 typedef enum {
-    COLLECTIBLE_NONE = 0,
-    COLLECTIBLE_GEM  = 1,
-    COLLECTIBLE_CARD = 2
+    COLLECTIBLE_NONE = 0, /**< Emplacement libre. */
+    COLLECTIBLE_GEM  = 1, /**< Gemme : vaut un point pour celui qui la ramasse. */
+    COLLECTIBLE_CARD = 2  /**< Carte de compétence (CARD_*), tirée au hasard au ramassage. */
 } CollectibleType;
 
 /* --- Cartes de compétences (Étape 8) --- */
@@ -61,9 +73,9 @@ typedef enum {
 
 /* Bits de status_flags */
 #define STATUS_SURVOLTAGE      (1 << 0)
-#define STATUS_BROUILLAGE      (1 << 1)
+#define STATUS_BROUILLAGE      (1 << 1) /* commandes gauche/droite inversées */
 #define STATUS_STUN            (1 << 2)
-#define STATUS_BROUILLAGE_WARN (1 << 3) /* avertissement : inversion dans 0,5 s */
+#define STATUS_BROUILLAGE_WARN (1 << 3) /* avertissement : l'inversion commence à la fin de t_brouillage_warn */
 
 #define SURVOLTAGE_MULT      1.45f
 #define SURVOLTAGE_TICKS     180  /* 3,0 s à 60 Hz */
@@ -84,78 +96,105 @@ typedef enum {
 #define METEOR_RADIUS        96.0f
 #define MAX_ZONES            4
 
+/** @brief État d'un collectible. */
 typedef enum {
-    COLLECTIBLE_INACTIVE = 0,
-    COLLECTIBLE_STATIC   = 1,
-    COLLECTIBLE_BOUNCING = 2
+    COLLECTIBLE_INACTIVE = 0, /**< Emplacement libre : le collectible n'existe pas. */
+    COLLECTIBLE_STATIC   = 1, /**< Posé sur la carte, immobile. */
+    COLLECTIBLE_BOUNCING = 2  /**< Éjecté par un joueur : soumis à la gravité et aux rebonds. */
 } CollectibleState;
 
+/**
+ * @brief Entrée d'un joueur pour un pas de simulation.
+ *
+ * Les entrées ne contiennent que des boutons : c'est la simulation (physics.c)
+ * qui les traduit en déplacement. Un même état soumis aux mêmes entrées produit
+ * donc toujours le même résultat, ce qui permet au client de rejouer les pas
+ * que le serveur n'a pas encore confirmés.
+ */
 typedef struct {
-    uint8_t buttons;
-    uint16_t target_x; /* coordonnées monde visées sur la mini-map (carte Météore, Étape 8) */
-    uint16_t target_y;
+    uint8_t buttons;   /**< Combinaison de BTN_LEFT, BTN_RIGHT, BTN_JUMP, BTN_USE_CARD et BTN_DOWN. */
+    uint16_t target_x; /**< Abscisse visée dans le monde, pour la carte Météore. */
+    uint16_t target_y; /**< Ordonnée visée dans le monde ; (0, 0) signifie « aucune cible ». */
 } PlayerInput;
 
+/**
+ * @brief État d'un joueur.
+ *
+ * Les positions sont celles du coin supérieur gauche, en pixels ; les vitesses
+ * sont en pixels par seconde ; les durées sont en pas de simulation.
+ */
 typedef struct {
-    float x;
-    float y;
-    float vx;
-    float vy;
-    uint8_t score;
-    uint8_t card_id;      /* CARD_NONE = aucune carte en main */
-    uint8_t status_flags; /* STATUS_SURVOLTAGE / BROUILLAGE / STUN */
-    uint8_t on_ground;
-    uint16_t t_survoltage; /* ticks restants de chaque effet */
-    uint16_t t_brouillage;
-    uint16_t t_brouillage_warn; /* avertissement en cours avant inversion */
-    uint16_t t_stun;
-    uint16_t kb_cd;        /* cooldown anti double coup de survoltage */
-    int8_t standing_on; /* -1 = aucun, 0 ou 1 = index du joueur sous ses pieds */
-    int8_t facing;      /* -1 = gauche, 1 = droite */
+    float x;               /**< Position horizontale. */
+    float y;               /**< Position verticale. */
+    float vx;              /**< Vitesse horizontale. */
+    float vy;              /**< Vitesse verticale (négative vers le haut). */
+    uint8_t score;         /**< Nombre de gemmes, au plus TARGET_SCORE. */
+    uint8_t card_id;       /**< Carte en main (CARD_NONE si aucune). */
+    uint8_t status_flags;  /**< Effets en cours, combinaison de STATUS_*. */
+    uint8_t on_ground;     /**< 1 si le joueur repose sur le sol, une passerelle ou l'adversaire. */
+    uint16_t t_survoltage;     /**< Pas restants de survoltage. */
+    uint16_t t_brouillage;     /**< Pas restants d'inversion des commandes. */
+    uint16_t t_brouillage_warn; /**< Pas restants avant le début de l'inversion. */
+    uint16_t t_stun;           /**< Pas restants d'étourdissement. */
+    uint16_t kb_cd;            /**< Pas restants avant qu'un nouveau coup de survoltage soit possible. */
+    int8_t standing_on;    /**< Index du joueur sur la tête duquel on se tient, -1 si aucun. */
+    int8_t facing;         /**< Direction du regard : -1 à gauche, 1 à droite. */
 } PlayerState;
 
-/* Projectile horizontal (Onde de choc) */
+/** @brief Projectile horizontal tiré par la carte Onde de choc. */
 typedef struct {
-    float x;
-    float y;
-    float vx;
-    uint16_t life;
-    uint8_t active;
-    uint8_t bounces; /* 0 = aucun, 1 = a rebondi, >1 = despawn */
-    int8_t owner;    /* index du joueur tireur */
+    float x;           /**< Position horizontale du coin supérieur gauche. */
+    float y;           /**< Position verticale du coin supérieur gauche. */
+    float vx;          /**< Vitesse horizontale, signe inclus. */
+    uint16_t life;     /**< Pas restants avant disparition. */
+    uint8_t active;    /**< 1 si le projectile existe, 0 si l'emplacement est libre. */
+    uint8_t bounces;   /**< Nombre de rebonds effectués ; le projectile disparaît après le premier. */
+    int8_t owner;      /**< Index du joueur tireur. */
 } Projectile;
 
-/* Zone différée au sol (Frappe Météore) : 1 = alerte, 2 = explosion */
+/**
+ * @brief Zone d'impact de la carte Frappe Météore.
+ *
+ * La zone est d'abord annoncée (alerte d'une seconde), puis explose et fait
+ * perdre deux gemmes aux joueurs situés dans le rayon.
+ */
 typedef struct {
-    float x;
-    float y;
-    uint16_t timer;
-    uint8_t state;
-    int8_t owner;
+    float x;        /**< Abscisse du point d'impact. */
+    float y;        /**< Ordonnée du dessus du sol, au point d'impact. */
+    uint16_t timer; /**< Pas restants dans l'état courant. */
+    uint8_t state;  /**< 0 : libre, 1 : alerte, 2 : explosion. */
+    int8_t owner;   /**< Index du joueur à l'origine de la frappe. */
 } Zone;
 
+/** @brief Gemme ou carte présente sur la carte. */
 typedef struct {
-    float x;
-    float y;
-    float vx;
-    float vy;
-    uint8_t type;
-    uint8_t state;
-    uint16_t pickup_timer;
-    int8_t spawn_index; /* -1 si éjectée par un joueur, sinon index dans SPAWN_COORDS */
+    float x;               /**< Position horizontale du coin supérieur gauche. */
+    float y;               /**< Position verticale du coin supérieur gauche. */
+    float vx;              /**< Vitesse horizontale (gemme éjectée uniquement). */
+    float vy;              /**< Vitesse verticale (gemme éjectée uniquement). */
+    uint8_t type;          /**< Nature du collectible (COLLECTIBLE_GEM ou COLLECTIBLE_CARD). */
+    uint8_t state;         /**< État du collectible (COLLECTIBLE_* de CollectibleState). */
+    uint16_t pickup_timer; /**< Pas restants avant ramassage possible. */
+    int8_t spawn_index;    /**< Point d'apparition d'origine, -1 si le collectible a été éjecté par un joueur. */
 } Collectible;
 
+/**
+ * @brief État complet d'une partie.
+ *
+ * C'est la seule source de vérité de la simulation : le serveur le fait
+ * évoluer et en envoie une copie aux clients à chaque instantané.
+ */
 typedef struct {
-    uint32_t tick;
-    uint32_t rng_state;
-    uint8_t phase;
-    int8_t winner; /* -1 = aucun, 0 ou 1 = gagnant */
-    uint16_t spawn_timer;
+    uint32_t tick;        /**< Nombre de pas de simulation effectués depuis le début de la partie. */
+    uint32_t rng_state;   /**< État du générateur aléatoire ; ne modifier que depuis physics.c. */
+    uint8_t phase;        /**< Phase de la partie (GamePhase). */
+    int8_t winner;        /**< Index du gagnant, -1 tant qu'il n'y en a pas. */
+    uint16_t spawn_timer; /**< Pas restants avant la prochaine apparition d'un collectible. */
     TileMap map;
     PlayerState players[MAX_PLAYERS];
     Collectible collectibles[MAX_COLLECTIBLES];
-    Projectile projectiles[MAX_PROJECTILES]; /* Étape 8 : Onde de choc */
-    Zone zones[MAX_ZONES];                   /* Étape 8 : Frappe Météore */
+    Projectile projectiles[MAX_PROJECTILES];
+    Zone zones[MAX_ZONES];
 } GameState;
 
 #endif

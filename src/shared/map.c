@@ -1,3 +1,7 @@
+/**
+ * @file map.c
+ * @brief Construction de la carte de l'arène et recherche du sol (voir map.h).
+ */
 #include "map.h"
 #include <math.h>
 #include <string.h>

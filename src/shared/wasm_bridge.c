@@ -1,3 +1,10 @@
+/**
+ * @file wasm_bridge.c
+ * @brief Fonctions exportées vers le serveur Node.js et sérialisation des instantanés.
+ *
+ * Chaque fonction exportée écrit les nombres octet par octet, dans l'ordre
+ * little-endian, afin que le serveur puisse recopier l'instantané tel quel.
+ */
 #include "wasm_bridge.h"
 #include "physics.h"
 #include <string.h>

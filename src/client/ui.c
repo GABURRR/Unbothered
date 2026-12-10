@@ -1,3 +1,7 @@
+/**
+ * @file ui.c
+ * @brief Écrans de l'interface, cadre « télé cathodique » et sons d'ambiance (voir ui.h).
+ */
 #include "client/ui.h"
 
 #include <stdio.h>

@@ -5,73 +5,102 @@
 #include "shared/game_state.h"
 #include "client/network.h"
 
-#define SCREEN_W 1280.0f
-#define SCREEN_H 720.0f
+/**
+ * @file app.h
+ * @brief État global de l'application cliente.
+ *
+ * Une seule structure AppState regroupe tout ce que les modules du client
+ * (main.c, ui.c, render.c) doivent se transmettre : état du jeu, caméra,
+ * connexion réseau et éléments d'interface.
+ */
 
-#define MINIMAP_W      260.0f
-#define MINIMAP_H      146.0f
-#define MINIMAP_MARGIN 16.0f
+#define SCREEN_W 1280.0f /**< Largeur de l'écran du jeu, en pixels. */
+#define SCREEN_H 720.0f  /**< Hauteur de l'écran du jeu, en pixels. */
 
-/* État global de l'application (défini ici pour être partagé entre main.c et render.c) */
+#define MINIMAP_W      260.0f /**< Largeur de la mini-map, en pixels. */
+#define MINIMAP_H      146.0f /**< Hauteur de la mini-map, en pixels. */
+#define MINIMAP_MARGIN 16.0f  /**< Distance entre la mini-map et le bord de la vue. */
+
+/**
+ * @brief État complet de l'application cliente.
+ *
+ * La structure est allouée et initialisée à zéro au démarrage ; seuls les
+ * champs qui ne peuvent pas valoir 0 sont précisés à la création.
+ */
 typedef struct {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    GameState game;
-    Uint64 last_ticks_ns;
-    float accumulator;
-    float cam_x;
-    float cam_y;
-    float cam_w, cam_h;                   /* étendue monde couverte par la caméra */
-    int focus_player;
-    /* --- Réseau (Étape 7) --- */
-    int online;          /* 1 si connecté à un serveur */
-    int started;         /* 1 quand le serveur a lancé la partie */
-    int local_player;    /* index du joueur local (0 ou 1) */
-    uint32_t client_tick;
-    SentInput history[NET_HISTORY_SIZE]; /* inputs envoyés, pour la réconciliation */
-    uint8_t remote_buttons;               /* derniers boutons connus de l'adversaire */
-    SnapshotView snap_prev;               /* 2 derniers snapshots reçus */
-    SnapshotView snap_curr;
-    int snap_count;
-    Uint64 snap_curr_time_ns;
-    float interp_alpha;                   /* alpha d'interpolation [0..1] */
-    char room_code[8];
-    char want_action[16];                 /* "create" ou "join" (paramètres d'URL) */
-    char want_code[8];
-    /* --- Étape 8 : ciblage Frappe Météore --- */
-    int meteor_targeting;                 /* mini-map agrandie ouverte */
-    int targeting_player;                 /* joueur qui choisit la cible */
-    int fire_player;                      /* one-shot : tick portant BTN_USE_CARD + cible (-1 = aucun) */
-    uint16_t fire_tx, fire_ty;
-    uint8_t prev_local_flags;             /* pour détecter l'apparition de l'avertissement brouillage */
-    /* --- UI (Étape 9) --- */
-    int ui_state;                         /* UI_TITLE / UI_LOBBY / UI_GAME / UI_OVER (voir ui.h) */
-    char input_code[8];                   /* saisie du code de salon */
-    int input_len;
-    int lobby_mode;                       /* 0 = salle créée (code affiché), 1 = saisie du code */
-    float mouse_x, mouse_y;
-    /* Zone de rendu du jeu (pixels de la cible courante) : plein écran en
-     * local, écran de la télé en ligne (rendu alors en demi-résolution). */
-    float view_ox, view_oy, view_w, view_h;
-    uint16_t start_countdown;             /* décompte serveur (snapshots) */
-    int cassette_anim;                    /* timer d'animation d'insertion de la cassette dans la fente */
-    int cassette_anim_card;
-    int glitch_tick;                      /* horloge pour varier les effets aléatoires */
-    uint8_t hit_flash[MAX_PLAYERS];       /* contour rouge après un coup subi */
-    uint8_t prev_scores[MAX_PLAYERS];     /* états précédents pour déclencher les sons */
-    uint8_t prev_ground[MAX_PLAYERS];
-    uint8_t prev_stun[MAX_PLAYERS];
-    uint8_t prev_card[MAX_PLAYERS];
-    uint8_t prev_survolt[MAX_PLAYERS];
-    uint8_t prev_bwarn[MAX_PLAYERS];
-    uint8_t prev_brou[MAX_PLAYERS];
-    uint8_t prev_proj_active;             /* nombre de projectiles actifs à la frame d'avant */
-    uint8_t prev_zone_state[MAX_ZONES];
+    SDL_Window *window;     /**< Fenêtre du jeu. */
+    SDL_Renderer *renderer; /**< Moteur de rendu de SDL. */
+    GameState game;         /**< État du jeu affiché : simulation locale, ou état serveur rejoué par la prédiction. */
+    Uint64 last_ticks_ns;   /**< Date de la frame précédente, en nanosecondes. */
+    float accumulator;      /**< Temps restant à simuler, en secondes (pas fixe). */
+    float cam_x;            /**< Abscisse monde du bord gauche de la vue. */
+    float cam_y;            /**< Ordonnée monde du bord haut de la vue. */
+    float cam_w;            /**< Largeur monde couverte par la caméra, en pixels. */
+    float cam_h;            /**< Hauteur monde couverte par la caméra, en pixels. */
+    int focus_player;       /**< Index du joueur suivi par la caméra. */
+    /* --- Réseau --- */
+    int online;             /**< 1 une fois que le serveur a confirmé un salon (créé ou rejoint). */
+    int started;            /**< 1 quand le serveur a lancé la partie. */
+    int local_player;       /**< Index du joueur commandé sur cette machine (0 ou 1). */
+    uint32_t client_tick;   /**< Numéro du prochain pas de simulation local. */
+    SentInput history[NET_HISTORY_SIZE]; /**< Dernières entrées envoyées, pour rejouer les pas non confirmés. */
+    uint8_t remote_buttons;              /**< Derniers boutons connus de l'adversaire. */
+    SnapshotView snap_prev;  /**< Instantané précédent, pour l'affichage interpolé. */
+    SnapshotView snap_curr;  /**< Dernier instantané reçu. */
+    int snap_count;          /**< Nombre d'instantanés reçus depuis le début de la partie. */
+    Uint64 snap_curr_time_ns; /**< Date de réception du dernier instantané, en nanosecondes. */
+    float interp_alpha;       /**< Position entre les deux derniers instantanés, de 0 à 1. */
+    char room_code[8];        /**< Code du salon, terminé par un zéro ; vide hors salon. */
+    char want_action[16];     /**< Action demandée à la connexion par la page : "create" ou "join". */
+    char want_code[8];        /**< Code de salon attendu à la connexion par la page. */
+    /* --- Carte Frappe Météore --- */
+    int meteor_targeting;    /**< 1 si la mini-map agrandie de ciblage est ouverte. */
+    int targeting_player;    /**< Index du joueur qui choisit sa cible. */
+    int fire_player;         /**< Joueur dont la carte sera utilisée au prochain pas, -1 si aucun. */
+    uint16_t fire_tx;        /**< Abscisse de la cible choisie. */
+    uint16_t fire_ty;        /**< Ordonnée de la cible choisie. */
+    uint8_t prev_local_flags; /**< Effets du joueur local à la frame précédente. */
+    /* --- Interface --- */
+    int ui_state;            /**< Écran affiché (valeurs de UiState, voir ui.h). */
+    char input_code[8];      /**< Code de salon en cours de saisie, terminé par un zéro. */
+    int input_len;           /**< Nombre de caractères déjà saisis. */
+    int lobby_mode;          /**< 0 : salon créé, son code est affiché ; 1 : saisie d'un code. */
+    float mouse_x;           /**< Abscisse du pointeur, en pixels de l'écran. */
+    float mouse_y;           /**< Ordonnée du pointeur, en pixels de l'écran. */
+    /**
+     * Zone où le jeu est dessiné, en pixels de la cible de rendu courante.
+     * Plein écran en mode local ; écran de la télé en mode en ligne, où le jeu
+     * est alors rendu en demi-résolution.
+     */
+    float view_ox;
+    float view_oy;
+    float view_w;
+    float view_h;
+    uint16_t start_countdown;  /**< Pas restants avant le début de la partie, fixé par le serveur ; 0 une fois lancée. */
+    int cassette_anim;         /**< Frames restantes de l'animation d'insertion d'une cassette, 0 si aucune. */
+    int cassette_anim_card;    /**< Carte de la cassette en cours d'insertion. */
+    uint8_t hit_flash[MAX_PLAYERS];       /**< Frames restantes du contour rouge signalant un coup reçu. */
+    uint8_t prev_scores[MAX_PLAYERS];     /**< Scores à la frame précédente, pour déclencher les sons. */
+    uint8_t prev_ground[MAX_PLAYERS];     /**< Appuis au sol à la frame précédente, pour le son de saut. */
+    uint8_t prev_stun[MAX_PLAYERS];       /**< Joueurs étourdis à la frame précédente. */
+    uint8_t prev_card[MAX_PLAYERS];       /**< Cartes en main à la frame précédente. */
+    uint8_t prev_survolt[MAX_PLAYERS];    /**< Joueurs sous survoltage à la frame précédente. */
+    uint8_t prev_bwarn[MAX_PLAYERS];      /**< Joueurs en avertissement de brouillage à la frame précédente. */
+    uint8_t prev_brou[MAX_PLAYERS];       /**< Joueurs aux commandes inversées à la frame précédente. */
+    uint8_t prev_proj_active;             /**< Nombre de projectiles à la frame précédente. */
+    uint8_t prev_zone_state[MAX_ZONES];   /**< État des zones à la frame précédente. */
 } AppState;
 
-/* Connecte le client au serveur par défaut (ws://<host page>:8090 en web).
- * action = "create" ou "join", code = code de salon (vide si create).
- * Implémenté dans main.c (build web uniquement ; no-op en natif). */
+/**
+ * @brief Connecte le client au serveur hébergé sur la machine qui sert la page.
+ *
+ * L'adresse utilisée est "ws://" suivi du nom de la machine qui sert la page,
+ * puis du port 8090. En build natif, aucune connexion n'est tentée.
+ *
+ * @param st État de l'application, qui mémorise l'action demandée.
+ * @param action "create" pour créer un salon, "join" pour en rejoindre un.
+ * @param code Code du salon à rejoindre ; ignoré pour "create".
+ */
 void app_connect_default(AppState *st, const char *action, const char *code);
 
 #endif

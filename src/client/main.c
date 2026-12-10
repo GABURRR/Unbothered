@@ -1,3 +1,11 @@
+/**
+ * @file main.c
+ * @brief Point d'entrée du client : boucle de jeu, commandes, caméra et connexion au serveur.
+ *
+ * Le client suit le modèle à fonctions de rappel de SDL3 : SDL_AppInit(),
+ * SDL_AppEvent(), SDL_AppIterate() et SDL_AppQuit(). L'affichage est confié à
+ * ui.c et render.c.
+ */
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -14,6 +22,8 @@
 #include <emscripten.h>
 #endif
 
+/** @brief Lit l'état du clavier et en déduit les commandes des deux joueurs
+ *         (ZQSD et E pour le joueur 1, flèches et Maj droite pour le joueur 2). */
 static void read_local_inputs(PlayerInput inputs[MAX_PLAYERS]) {
     const bool *keys = SDL_GetKeyboardState(NULL);
 
@@ -34,6 +44,15 @@ static void read_local_inputs(PlayerInput inputs[MAX_PLAYERS]) {
     if (keys[SDL_SCANCODE_RSHIFT]) inputs[1].buttons |= BTN_USE_CARD;
 }
 
+/**
+ * @brief Déplace la caméra vers le joueur suivi.
+ *
+ * La caméra glisse en douceur vers sa position idéale, sans sortir de la carte.
+ *
+ * @param state État de l'application.
+ * @param dt Durée de la frame, en secondes.
+ * @param instant 1 pour placer la caméra immédiatement, 0 pour la laisser glisser.
+ */
 static void update_camera(AppState *state, float dt, bool instant) {
     const PlayerState *target = &state->game.players[state->focus_player];
     float desired_x = (target->x + PLAYER_W * 0.5f) - state->cam_w * 0.5f;
@@ -237,6 +256,20 @@ void app_connect_default(AppState *st, const char *action, const char *code) {
 #endif
 }
 
+/**
+ * @brief Initialise le jeu : fenêtre, rendu, interface et connexion demandée par la page.
+ *
+ * Appelée une fois par SDL au démarrage. En navigateur, si l'adresse de la page
+ * contient un paramètre de salon (create ou code), la connexion au serveur est
+ * lancée ici.
+ *
+ * @param appstate Reçoit le pointeur vers l'état de l'application, utilisé par
+ *        les autres fonctions de rappel.
+ * @param argc Nombre d'arguments de la ligne de commande (non utilisé).
+ * @param argv Arguments de la ligne de commande (non utilisés).
+ * @return SDL_APP_CONTINUE si le jeu démarre, SDL_APP_FAILURE si la fenêtre ou
+ *         le moteur de rendu n'a pas pu être créé.
+ */
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
     (void)argc;
     (void)argv;
@@ -251,7 +284,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
         return SDL_APP_FAILURE;
     }
 
-    if (!SDL_CreateWindowAndRenderer("Platformer MP - Etape 5 (Gemmes & Score)",
+    if (!SDL_CreateWindowAndRenderer("Unbothered",
                                      (int)SCREEN_W, (int)SCREEN_H, 0,
                                      &state->window, &state->renderer)) {
         SDL_Log("Erreur creation fenetre : %s", SDL_GetError());
@@ -274,7 +307,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 
 #ifdef __EMSCRIPTEN__
     /* Mode en ligne si l'URL contient ?create=1 ou ?code=XXXX (host= optionnel,
-     * défaut : <hostname de la page>:8090). Sans paramètre : mode local 2 joueurs. */
+     * défaut : <hostname de la page>:8090). Sans paramètre : le menu s'affiche. */
     if (net_available()) {
         char qs[256];
         read_query_string(qs, sizeof qs);
@@ -308,6 +341,18 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
     return SDL_APP_CONTINUE;
 }
 
+/**
+ * @brief Traite un événement : fermeture, actions de l'interface, puis commandes de jeu.
+ *
+ * Appelée par SDL pour chaque événement (clavier, souris, fermeture). Les
+ * événements de l'interface sont traités en premier ; seuls ceux qu'elle
+ * laisse passer arrivent jusqu'au jeu, comme le choix d'une cible sur la
+ * mini-map agrandie.
+ *
+ * @param appstate État de l'application.
+ * @param event Événement à traiter.
+ * @return SDL_APP_SUCCESS si l'utilisateur demande la fermeture, SDL_APP_CONTINUE sinon.
+ */
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     AppState *state = (AppState *)appstate;
 
@@ -359,6 +404,20 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     return SDL_APP_CONTINUE;
 }
 
+/**
+ * @brief Exécute une frame : lit les commandes, simule les pas de temps dus, puis affiche.
+ *
+ * Appelée par SDL en boucle, à chaque frame. Le temps écoulé est accumulé puis
+ * consommé par pas fixes de FIXED_DT, ce qui rend la simulation indépendante de
+ * la fréquence d'affichage.
+ *
+ * En ligne, chaque pas est précédé d'une prédiction : la commande du joueur
+ * local est appliquée tout de suite et envoyée au serveur, qui la confirme plus
+ * tard par ses instantanés.
+ *
+ * @param appstate État de l'application.
+ * @return SDL_APP_CONTINUE.
+ */
 SDL_AppResult SDL_AppIterate(void *appstate) {
     AppState *state = (AppState *)appstate;
 
@@ -458,6 +517,15 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
     return SDL_APP_CONTINUE;
 }
 
+/**
+ * @brief Libère les ressources avant la fermeture du jeu.
+ *
+ * Appelée une fois par SDL à la fin, quelle que soit la manière dont le jeu
+ * s'est arrêté.
+ *
+ * @param appstate État de l'application, libéré ici.
+ * @param result Code de retour du jeu (non utilisé).
+ */
 void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     (void)result;
     AppState *state = (AppState *)appstate;

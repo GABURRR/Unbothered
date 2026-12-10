@@ -1,3 +1,7 @@
+/**
+ * @file network.c
+ * @brief Connexion WebSocket du client et décodage des instantanés (voir network.h).
+ */
 #include "network.h"
 
 #include <string.h>

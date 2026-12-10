@@ -1,3 +1,7 @@
+/**
+ * @file physics.c
+ * @brief Implémentation de la simulation (voir physics.h).
+ */
 #include "physics.h"
 #include <math.h>
 #include <stdbool.h>
