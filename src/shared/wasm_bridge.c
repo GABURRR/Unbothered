@@ -124,9 +124,10 @@ void wasm_pack_snapshot(uint8_t *out) {
     for (int i = 0; i < MAX_PLAYERS; i++) {
         put_u16(out, ext + 0, g_state.players[i].t_survoltage);
         put_u16(out, ext + 2, g_state.players[i].t_brouillage);
-        put_u16(out, ext + 4, g_state.players[i].t_stun);
-        put_u16(out, ext + 6, g_state.players[i].kb_cd);
-        ext += 8;
+        put_u16(out, ext + 4, g_state.players[i].t_brouillage_warn);
+        put_u16(out, ext + 6, g_state.players[i].t_stun);
+        put_u16(out, ext + 8, g_state.players[i].kb_cd);
+        ext += 10;
     }
 
     ext = SNAP_OFF_PROJECTILES;
@@ -151,4 +152,6 @@ void wasm_pack_snapshot(uint8_t *out) {
         put_u8(out, ext + 11, (uint8_t)z->owner);
         ext += 12;
     }
+
+    put_u16(out, SNAP_OFF_COUNTDOWN, 0); /* écrasé par le serveur (décompte) */
 }

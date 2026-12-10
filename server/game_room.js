@@ -35,7 +35,9 @@ const FIXED_DT = 1 / 60;
 const SNAPSHOT_EVERY_N_TICKS = 2; // 60 Hz / 2 = 30 Hz
 const INPUT_MSG_TYPE = 1;
 const SNAPSHOT_MSG_TYPE = 2;
-const SNAPSHOT_SIZE = 355; // doit correspondre à SNAPSHOT_SIZE dans src/shared/wasm_bridge.h
+const SNAPSHOT_SIZE = 361; // doit correspondre à SNAPSHOT_SIZE dans src/shared/wasm_bridge.h
+const SNAP_OFF_COUNTDOWN = 359;
+const START_DELAY_TICKS = 180; // décompte de 3,0 s avant le début de la sim (60 Hz)
 const MAX_PLAYERS = 2;
 
 /* Alphabet sans caractères ambigus (pas de 0/O, 1/I/L) */
@@ -95,23 +97,42 @@ class GameRoom {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
   }
 
-  /* Démarre la partie dès que 2 joueurs sont connectés */
+  /* Démarre la partie dès que 2 joueurs sont connectés (avec décompte de 3 s) */
   start() {
     if (this.started || this.playerCount < MAX_PLAYERS) return false;
     this.started = true;
     this.module._wasm_reset_game();
     this.tick = 0;
+    this.startDelay = START_DELAY_TICKS;
     for (const p of this.players) {
       if (p) this.sendJson(p.ws, { type: 'start', code: this.code, player: p.index });
     }
-    console.log(`[room ${this.code}] partie démarrée (2 joueurs)`);
+    console.log(`[room ${this.code}] partie démarrée (2 joueurs), décompte ${START_DELAY_TICKS} ticks`);
     this.interval = setInterval(() => this.loop(), 1000 / TICK_RATE);
     return true;
   }
 
-  /* Un pas de simulation à 60 Hz + diffusion des snapshots à 30 Hz */
+  /* Revanche demandée par un joueur en fin de partie */
+  rematch() {
+    if (!this.started) return;
+    this.module._wasm_reset_game();
+    this.tick = 0;
+    this.startDelay = START_DELAY_TICKS;
+    this.overNotified = false;
+    for (const p of this.players) {
+      if (p) this.sendJson(p.ws, { type: 'start', code: this.code, player: p.index });
+    }
+    console.log(`[room ${this.code}] revanche lancée`);
+  }
+
+  /* Boucle à 60 Hz : la sim ne tourne qu'une fois le décompte terminé ;
+   * snapshots à 30 Hz avec le champ start_countdown renseigné */
   loop() {
-    this.module._wasm_step(FIXED_DT);
+    if (this.startDelay > 0) {
+      this.startDelay--;
+    } else {
+      this.module._wasm_step(FIXED_DT);
+    }
     this.tick++;
 
     if (this.tick % SNAPSHOT_EVERY_N_TICKS === 0) {
@@ -133,6 +154,10 @@ class GameRoom {
       heap[this.snapPtr + 7] = (ack >> 8) & 0xff;
       heap[this.snapPtr + 8] = (ack >> 16) & 0xff;
       heap[this.snapPtr + 9] = (ack >> 24) & 0xff;
+      // start_countdown (décompte serveur avant le début de la sim)
+      const cd = this.startDelay >>> 0;
+      heap[this.snapPtr + SNAP_OFF_COUNTDOWN] = cd & 0xff;
+      heap[this.snapPtr + SNAP_OFF_COUNTDOWN + 1] = (cd >> 8) & 0xff;
       // Buffer.from(TypedArray) copie les octets : sûr malgré la réutilisation du buffer
       p.ws.send(Buffer.from(heap.subarray(this.snapPtr, this.snapPtr + SNAPSHOT_SIZE)));
     }

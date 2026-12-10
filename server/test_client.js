@@ -60,6 +60,7 @@ function parseSnapshot(buf) {
     cards,
     // extension Étape 7 (réconciliation)
     size: buf.length,
+    countdown: buf.readUInt16LE(359),
     rngState: buf.readUInt32LE(130),
     spawnTimer: buf.readUInt16LE(134),
     winner: buf.readInt8(136),
@@ -87,6 +88,7 @@ async function run() {
   let tickB = 0;
   let aSnap = null;
   let bSnap = null;
+  let firstCountdown = -1;
   const failures = [];
 
   const check = (cond, label) => {
@@ -115,6 +117,7 @@ async function run() {
     const s = parseSnapshot(data);
     aSnapCount++;
     aLastAck = s.ackTick;
+    if (aSnapCount === 1) firstCountdown = s.countdown;
     aSnap = s;
     if (aStartX === null) aStartX = s.players[aPlayer].x;
     aLastX = s.players[aPlayer].x;
@@ -173,7 +176,9 @@ async function run() {
   check(sawGems >= 3, `collectibles (gemmes+cartes) présents dans les snapshots (max vu: ${sawGems})`);
 
   // --- Extension Étape 7 : champs de réconciliation présents et cohérents ---
-  check(aSnap && aSnap.size === 355, `snapshot fait 355 octets (reçu: ${aSnap?.size})`);
+  check(aSnap && aSnap.size === 361, `snapshot fait 361 octets (reçu: ${aSnap?.size})`);
+  check(firstCountdown > 0, `décompte serveur présent au début (1er snapshot: ${firstCountdown} ticks restants)`);
+  check(aSnap && aSnap.countdown === 0, `décompte terminé après 3 s (dernier snapshot: ${aSnap?.countdown})`);
   check(aSnap && aSnap.rngState !== 0, `rng_state présent dans le snapshot (${aSnap?.rngState})`);
   check(aSnap && bSnap && aSnap.rngState === bSnap.rngState, `les 2 clients voient le même rng_state (${aSnap?.rngState} vs ${bSnap?.rngState})`);
   check(aSnap && aSnap.players[0].onGround === 1, `p0.on_ground=1 au sol (reçu: ${aSnap?.players[0].onGround})`);

@@ -38,6 +38,11 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (ws.room && msg.type === 'rematch') {
+      ws.room.rematch(); // revanche après game over
+      return;
+    }
+
     if (msg.type === 'create') {
       if (ws.room) return;
       const code = generateRoomCode(rooms);

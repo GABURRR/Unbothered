@@ -182,11 +182,12 @@ uint32_t net_unpack_snapshot(const uint8_t *buf, int len, GameState *gs,
         p->facing = (int8_t)buf[o + 19];
         p->on_ground = buf[SNAP_OFF_PLAYERS_EXT + i * 2];
         p->standing_on = (int8_t)buf[SNAP_OFF_PLAYERS_EXT + i * 2 + 1];
-        int t = SNAP_OFF_P_TIMERS + i * 8;
+        int t = SNAP_OFF_P_TIMERS + i * 10;
         p->t_survoltage = get_u16(buf, t + 0);
         p->t_brouillage = get_u16(buf, t + 2);
-        p->t_stun = get_u16(buf, t + 4);
-        p->kb_cd = get_u16(buf, t + 6);
+        p->t_brouillage_warn = get_u16(buf, t + 4);
+        p->t_stun = get_u16(buf, t + 6);
+        p->kb_cd = get_u16(buf, t + 8);
     }
 
     for (int i = 0; i < MAX_PROJECTILES; i++) {

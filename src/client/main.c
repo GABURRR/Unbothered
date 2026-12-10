@@ -3,57 +3,16 @@
 #include <SDL3/SDL_main.h>
 #include <stdio.h>
 #include <string.h>
-#include "shared/game_state.h"
 #include "shared/physics.h"
+#include "client/app.h"
+#include "client/render.h"
 #include "client/network.h"
+#include "client/ui.h"
+#include "client/audio.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
-
-#define SCREEN_W 1280.0f
-#define SCREEN_H 720.0f
-
-#define MINIMAP_W      260.0f
-#define MINIMAP_H      146.0f
-#define MINIMAP_MARGIN 16.0f
-
-typedef struct {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    GameState game;
-    Uint64 last_ticks_ns;
-    float accumulator;
-    float cam_x;
-    float cam_y;
-    int focus_player;
-    /* --- Réseau (Étape 7) --- */
-    int online;          /* 1 si connecté à un serveur */
-    int started;         /* 1 quand le serveur a lancé la partie */
-    int local_player;    /* index du joueur local (0 ou 1) */
-    uint32_t client_tick;
-    SentInput history[NET_HISTORY_SIZE]; /* inputs envoyés, pour la réconciliation */
-    uint8_t remote_buttons;               /* derniers boutons connus de l'adversaire */
-    SnapshotView snap_prev;               /* 2 derniers snapshots reçus */
-    SnapshotView snap_curr;
-    int snap_count;
-    Uint64 snap_curr_time_ns;
-    float interp_alpha;                   /* alpha d'interpolation [0..1] */
-    char room_code[8];
-    char want_action[16];                 /* "create" ou "join" (paramètres d'URL) */
-    char want_code[8];
-    /* --- Étape 8 : ciblage Frappe Météore --- */
-    int meteor_targeting;                 /* mini-map agrandie ouverte */
-    int targeting_player;                 /* joueur qui choisit la cible */
-    int fire_player;                      /* one-shot : tick portant BTN_USE_CARD + cible (-1 = aucun) */
-    uint16_t fire_tx, fire_ty;
-} AppState;
-
-static float clampf(float v, float min_v, float max_v) {
-    if (v < min_v) return min_v;
-    if (v > max_v) return max_v;
-    return v;
-}
 
 static void read_local_inputs(PlayerInput inputs[MAX_PLAYERS]) {
     const bool *keys = SDL_GetKeyboardState(NULL);
@@ -77,11 +36,11 @@ static void read_local_inputs(PlayerInput inputs[MAX_PLAYERS]) {
 
 static void update_camera(AppState *state, float dt, bool instant) {
     const PlayerState *target = &state->game.players[state->focus_player];
-    float desired_x = (target->x + PLAYER_W * 0.5f) - SCREEN_W * 0.5f;
-    float desired_y = (target->y + PLAYER_H * 0.5f) - SCREEN_H * 0.5f;
+    float desired_x = (target->x + PLAYER_W * 0.5f) - state->cam_w * 0.5f;
+    float desired_y = (target->y + PLAYER_H * 0.5f) - state->cam_h * 0.5f;
 
-    desired_x = clampf(desired_x, 0.0f, MAP_WIDTH - SCREEN_W);
-    desired_y = clampf(desired_y, 0.0f, MAP_HEIGHT - SCREEN_H);
+    desired_x = clampf(desired_x, 0.0f, MAP_WIDTH - state->cam_w);
+    desired_y = clampf(desired_y, 0.0f, MAP_HEIGHT - state->cam_h);
 
     if (instant) {
         state->cam_x = desired_x;
@@ -174,6 +133,8 @@ static void on_net_text(void *ctx, const char *msg, int len) {
             st->local_player = p[9] - '0';
         }
         st->online = 1;
+        st->ui_state = UI_LOBBY;
+        st->lobby_mode = 0;
 #ifdef __EMSCRIPTEN__
         char title[48];
         snprintf(title, sizeof title, "Unbothered - salon %s", st->room_code);
@@ -185,15 +146,21 @@ static void on_net_text(void *ctx, const char *msg, int len) {
         st->client_tick = 0;
         st->snap_count = 0;
         st->remote_buttons = 0;
+        st->start_countdown = 0;
+        ui_set_game_view(st);
+        st->ui_state = UI_GAME;
+        audio_music("music"); /* musique normale en jeu */
         update_camera(st, 0.0f, true);
         SDL_Log("[net] partie démarrée, joueur local = %d", st->local_player);
     } else if (strstr(buf, "\"type\":\"error\"")) {
-        SDL_Log("[net] erreur de salon, retour en mode local");
+        SDL_Log("[net] erreur de salon, retour au titre");
         st->online = 0;
         st->started = 0;
+        st->ui_state = UI_TITLE;
     } else if (strstr(buf, "\"type\":\"opponent_left\"")) {
         SDL_Log("[net] l'adversaire a quitté la salle");
         st->started = 0;
+        st->ui_state = UI_TITLE;
     }
 }
 
@@ -201,6 +168,9 @@ static void on_net_binary(void *ctx, const uint8_t *data, int len) {
     AppState *st = (AppState *)ctx;
     if (!st->started) return;
     if (len < SNAPSHOT_SIZE || data[0] != SNAPSHOT_MSG_TYPE) return;
+
+    /* Décompte serveur avant le début de la sim (écrit par game_room.js) */
+    st->start_countdown = (uint16_t)(data[SNAP_OFF_COUNTDOWN] | (data[SNAP_OFF_COUNTDOWN + 1] << 8));
 
     /* 1. Vues d'interpolation pour le joueur adverse et les gemmes */
     st->snap_prev = st->snap_curr;
@@ -232,449 +202,39 @@ static void on_net_binary(void *ctx, const uint8_t *data, int len) {
 }
 
 static void on_net_close(void *ctx, int code) {
-    (void)ctx;
+    AppState *st = (AppState *)ctx;
     SDL_Log("[net] connexion fermée (code %d)", code);
+    if (st->online) {
+        st->online = 0;
+        st->started = 0;
+        st->ui_state = UI_TITLE;
+    }
 }
 
-/* --- Helpers de rendu : interpolation en ligne, prédiction locale sinon --- */
-
-static void render_collectible(const AppState *st, int i, float *x, float *y,
-                               uint8_t *type, uint8_t *cstate, uint16_t *timer) {
-    if (st->online && st->snap_count > 0) {
-        float a = st->interp_alpha;
-        *x = st->snap_prev.gem_x[i] + (st->snap_curr.gem_x[i] - st->snap_prev.gem_x[i]) * a;
-        *y = st->snap_prev.gem_y[i] + (st->snap_curr.gem_y[i] - st->snap_prev.gem_y[i]) * a;
-        *type = st->snap_curr.gem_type[i];
-        *cstate = st->snap_curr.gem_state[i];
-        *timer = st->snap_curr.gem_timer[i];
+/* Connexion au serveur par défaut (ws://<hôte de la page>:8090) depuis les menus */
+void app_connect_default(AppState *st, const char *action, const char *code) {
+#ifdef __EMSCRIPTEN__
+    if (!net_available()) {
+        SDL_Log("[net] WebSocket non disponible dans ce navigateur");
+        return;
+    }
+    char hostname[64];
+    read_hostname(hostname, sizeof hostname);
+    char url[192];
+    snprintf(url, sizeof url, "ws://%s:8090", hostname);
+    snprintf(st->want_action, sizeof st->want_action, "%s", action);
+    snprintf(st->want_code, sizeof st->want_code, "%s", code);
+    NetHandlers h = { st, on_net_open, on_net_text, on_net_binary, on_net_close };
+    net_set_handlers(&h);
+    if (net_connect(url) == 0) {
+        SDL_Log("[net] connexion à %s (action=%s, code=%s)", url, action, code);
     } else {
-        const Collectible *item = &st->game.collectibles[i];
-        *x = item->x;
-        *y = item->y;
-        *type = item->type;
-        *cstate = item->state;
-        *timer = item->pickup_timer;
+        SDL_Log("[net] échec de connexion à %s", url);
     }
-}
-
-static void render_player(const AppState *st, int i, float *x, float *y,
-                          int8_t *facing, uint8_t *score, uint8_t *card_id,
-                          uint8_t *status_flags) {
-    if (st->online && st->snap_count > 0 && i == 1 - st->local_player) {
-        float a = st->interp_alpha;
-        *x = st->snap_prev.x + (st->snap_curr.x - st->snap_prev.x) * a;
-        *y = st->snap_prev.y + (st->snap_curr.y - st->snap_prev.y) * a;
-        *facing = st->snap_curr.facing;
-        *score = st->snap_curr.score;
-        *card_id = st->snap_curr.card_id;
-        *status_flags = st->snap_curr.status_flags;
-    } else {
-        const PlayerState *p = &st->game.players[i];
-        *x = p->x;
-        *y = p->y;
-        *facing = p->facing;
-        *score = p->score;
-        *card_id = p->card_id;
-        *status_flags = p->status_flags;
-    }
-}
-
-/* Couleur associée à chaque carte (badge HUD) */
-static void card_color(uint8_t card_id, uint8_t *r, uint8_t *g, uint8_t *b) {
-    switch (card_id) {
-    case CARD_SURVOLTAGE:  *r = 255; *g = 220; *b = 60;  break; /* jaune */
-    case CARD_BROUILLAGE:  *r = 180; *g = 80;  *b = 255; break; /* violet */
-    case CARD_ONDE_CHOC:   *r = 90;  *g = 220; *b = 255; break; /* cyan */
-    case CARD_METEORE:     *r = 255; *g = 80;  *b = 80;  break; /* rouge */
-    default:               *r = 60;  *g = 70;  *b = 90;  break; /* aucune */
-    }
-}
-
-static void render_world(const AppState *state) {
-    /* 1. Tuiles visibles */
-    int c_start = (int)(state->cam_x / TILE_SIZE);
-    int c_end   = (int)((state->cam_x + SCREEN_W) / TILE_SIZE) + 1;
-    int r_start = (int)(state->cam_y / TILE_SIZE);
-    int r_end   = (int)((state->cam_y + SCREEN_H) / TILE_SIZE) + 1;
-
-    if (c_start < 0) c_start = 0;
-    if (r_start < 0) r_start = 0;
-    if (c_end >= MAP_COLS) c_end = MAP_COLS - 1;
-    if (r_end >= MAP_ROWS) r_end = MAP_ROWS - 1;
-
-    for (int r = r_start; r <= r_end; r++) {
-        for (int c = c_start; c <= c_end; c++) {
-            uint8_t tile = state->game.map.tiles[r][c];
-            if (tile == TILE_EMPTY) continue;
-
-            float screen_x = c * TILE_SIZE - state->cam_x;
-            float screen_y = r * TILE_SIZE - state->cam_y;
-
-            if (tile == TILE_SOLID) {
-                SDL_FRect rect = { screen_x, screen_y, TILE_SIZE, TILE_SIZE };
-                SDL_SetRenderDrawColor(state->renderer, 58, 72, 92, 255);
-                SDL_RenderFillRect(state->renderer, &rect);
-            } else if (tile == TILE_PLATFORM) {
-                SDL_FRect plat = { screen_x, screen_y, TILE_SIZE, 10.0f };
-                SDL_SetRenderDrawColor(state->renderer, 118, 152, 186, 255);
-                SDL_RenderFillRect(state->renderer, &plat);
-            }
-        }
-    }
-
-    /* 2. Collectibles (gemmes) */
-    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
-        float ix, iy;
-        uint8_t itype, istate;
-        uint16_t itimer;
-        render_collectible(state, i, &ix, &iy, &itype, &istate, &itimer);
-        if (istate == COLLECTIBLE_INACTIVE) continue;
-
-        /* Clignotement visuel pendant le délai d'invulnérabilité après éjection */
-        if (itimer > 0 && ((itimer / 4) % 2 == 0)) {
-            continue;
-        }
-
-        SDL_FRect gem = {
-            ix - state->cam_x,
-            iy - state->cam_y,
-            COLLECTIBLE_SIZE,
-            COLLECTIBLE_SIZE
-        };
-        SDL_SetRenderDrawColor(state->renderer, 50, 235, 165, 255);
-        SDL_RenderFillRect(state->renderer, &gem);
-
-        SDL_FRect shine = { gem.x + 5.0f, gem.y + 5.0f, COLLECTIBLE_SIZE - 10.0f, COLLECTIBLE_SIZE - 10.0f };
-        SDL_SetRenderDrawColor(state->renderer, 210, 255, 240, 255);
-        SDL_RenderFillRect(state->renderer, &shine);
-    }
-
-    /* 2b. Projectiles (Onde de choc) et zones (Frappe Météore) — Étape 8 */
-    for (int i = 0; i < MAX_PROJECTILES; i++) {
-        float px, py;
-        uint8_t active;
-        if (state->online && state->snap_count > 0) {
-            px = state->snap_curr.proj_x[i];
-            py = state->snap_curr.proj_y[i];
-            active = state->snap_curr.proj_active[i];
-        } else {
-            px = state->game.projectiles[i].x;
-            py = state->game.projectiles[i].y;
-            active = state->game.projectiles[i].active;
-        }
-        if (!active) continue;
-
-        SDL_FRect r = { px - state->cam_x, py - state->cam_y, PROJECTILE_W, PROJECTILE_H };
-        SDL_SetRenderDrawColor(state->renderer, 90, 220, 255, 255);
-        SDL_RenderFillRect(state->renderer, &r);
-    }
-
-    for (int i = 0; i < MAX_ZONES; i++) {
-        float zx, zy;
-        uint8_t zs;
-        if (state->online && state->snap_count > 0) {
-            zx = state->snap_curr.zone_x[i];
-            zy = state->snap_curr.zone_y[i];
-            zs = state->snap_curr.zone_state[i];
-        } else {
-            zx = state->game.zones[i].x;
-            zy = state->game.zones[i].y;
-            zs = state->game.zones[i].state;
-        }
-        if (zs == 0) continue;
-
-        SDL_FRect r = {
-            zx - METEOR_RADIUS - state->cam_x,
-            zy - METEOR_RADIUS - state->cam_y,
-            METEOR_RADIUS * 2.0f,
-            METEOR_RADIUS * 2.0f
-        };
-        if (zs == 1) { /* alerte au sol */
-            SDL_SetRenderDrawColor(state->renderer, 255, 70, 70, 200);
-            SDL_RenderRect(state->renderer, &r);
-        } else { /* explosion */
-            SDL_SetRenderDrawColor(state->renderer, 255, 140, 40, 230);
-            SDL_RenderFillRect(state->renderer, &r);
-        }
-    }
-
-    /* 3. Joueurs */
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        float px, py;
-        int8_t facing;
-        uint8_t score, card_id, status_flags;
-        render_player(state, i, &px, &py, &facing, &score, &card_id, &status_flags);
-        (void)score; (void)card_id;
-
-        SDL_FRect body = {
-            px - state->cam_x,
-            py - state->cam_y,
-            PLAYER_W,
-            PLAYER_H
-        };
-
-        if (i == 0) {
-            SDL_SetRenderDrawColor(state->renderer, 70, 165, 255, 255);
-        } else {
-            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
-        }
-        SDL_RenderFillRect(state->renderer, &body);
-
-        float eye_x = (facing > 0) ? (body.x + PLAYER_W - 8.0f) : (body.x + 2.0f);
-        SDL_FRect eye = { eye_x, body.y + 10.0f, 6.0f, 6.0f };
-        SDL_SetRenderDrawColor(state->renderer, 255, 255, 255, 255);
-        SDL_RenderFillRect(state->renderer, &eye);
-
-        if (state->game.players[i].standing_on >= 0) {
-            SDL_SetRenderDrawColor(state->renderer, 255, 255, 255, 255);
-            SDL_RenderRect(state->renderer, &body);
-        }
-
-        /* Contours d'effets (Étape 8) : survoltage / brouillage / étourdi */
-        if (status_flags & STATUS_SURVOLTAGE) {
-            SDL_SetRenderDrawColor(state->renderer, 255, 220, 60, 255);
-            SDL_RenderRect(state->renderer, &body);
-        } else if (status_flags & STATUS_BROUILLAGE) {
-            SDL_SetRenderDrawColor(state->renderer, 180, 80, 255, 255);
-            SDL_RenderRect(state->renderer, &body);
-        } else if (status_flags & STATUS_STUN) {
-            SDL_SetRenderDrawColor(state->renderer, 200, 200, 210, 255);
-            SDL_RenderRect(state->renderer, &body);
-        }
-    }
-}
-
-static void render_minimap(const AppState *state) {
-    float mm_x = SCREEN_W - MINIMAP_W - MINIMAP_MARGIN;
-    float mm_y = MINIMAP_MARGIN;
-    float scale_x = MINIMAP_W / MAP_WIDTH;
-    float scale_y = MINIMAP_H / MAP_HEIGHT;
-
-    SDL_FRect bg = { mm_x, mm_y, MINIMAP_W, MINIMAP_H };
-    SDL_SetRenderDrawColor(state->renderer, 12, 16, 24, 210);
-    SDL_RenderFillRect(state->renderer, &bg);
-
-    float tile_w = TILE_SIZE * scale_x;
-    float tile_h = TILE_SIZE * scale_y;
-
-    for (int r = 0; r < MAP_ROWS; r++) {
-        for (int c = 0; c < MAP_COLS; c++) {
-            uint8_t tile = state->game.map.tiles[r][c];
-            if (tile == TILE_EMPTY) continue;
-
-            SDL_FRect tr = {
-                mm_x + c * tile_w,
-                mm_y + r * tile_h,
-                tile_w + 0.5f,
-                (tile == TILE_PLATFORM) ? (tile_h * 0.5f + 0.5f) : (tile_h + 0.5f)
-            };
-
-            if (tile == TILE_SOLID) {
-                SDL_SetRenderDrawColor(state->renderer, 85, 102, 128, 255);
-            } else {
-                SDL_SetRenderDrawColor(state->renderer, 140, 175, 210, 220);
-            }
-            SDL_RenderFillRect(state->renderer, &tr);
-        }
-    }
-
-    /* Points des gemmes sur la mini-map */
-    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
-        float ix, iy;
-        uint8_t itype, istate;
-        uint16_t itimer;
-        render_collectible(state, i, &ix, &iy, &itype, &istate, &itimer);
-        if (istate == COLLECTIBLE_INACTIVE) continue;
-
-        SDL_FRect gdot = {
-            mm_x + (ix + COLLECTIBLE_SIZE * 0.5f) * scale_x - 2.0f,
-            mm_y + (iy + COLLECTIBLE_SIZE * 0.5f) * scale_y - 2.0f,
-            4.0f,
-            4.0f
-        };
-        SDL_SetRenderDrawColor(state->renderer, 50, 245, 175, 255);
-        SDL_RenderFillRect(state->renderer, &gdot);
-    }
-
-    SDL_FRect cam_rect = {
-        mm_x + state->cam_x * scale_x,
-        mm_y + state->cam_y * scale_y,
-        SCREEN_W * scale_x,
-        SCREEN_H * scale_y
-    };
-    SDL_SetRenderDrawColor(state->renderer, 255, 255, 255, 110);
-    SDL_RenderRect(state->renderer, &cam_rect);
-
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        float px, py;
-        int8_t facing;
-        uint8_t score, card_id, status_flags;
-        render_player(state, i, &px, &py, &facing, &score, &card_id, &status_flags);
-        (void)facing; (void)score; (void)card_id; (void)status_flags;
-
-        SDL_FRect dot = {
-            mm_x + (px + PLAYER_W * 0.5f) * scale_x - 3.0f,
-            mm_y + (py + PLAYER_H * 0.5f) * scale_y - 3.0f,
-            6.0f,
-            6.0f
-        };
-        if (i == 0) {
-            SDL_SetRenderDrawColor(state->renderer, 70, 185, 255, 255);
-        } else {
-            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
-        }
-        SDL_RenderFillRect(state->renderer, &dot);
-    }
-
-    SDL_SetRenderDrawColor(state->renderer, 160, 180, 210, 255);
-    SDL_RenderRect(state->renderer, &bg);
-}
-
-/* --- Étape 8 : mini-map agrandie pour le ciblage de la Frappe Météore --- */
-
-#define METEOR_OV_W 640.0f
-#define METEOR_OV_H 360.0f
-
-static void overlay_rect(float *ox, float *oy) {
-    *ox = (SCREEN_W - METEOR_OV_W) * 0.5f;
-    *oy = (SCREEN_H - METEOR_OV_H) * 0.5f;
-}
-
-static void render_meteor_overlay(const AppState *state) {
-    if (!state->meteor_targeting) return;
-
-    float ox, oy;
-    overlay_rect(&ox, &oy);
-
-    SDL_FRect bg = { ox, oy, METEOR_OV_W, METEOR_OV_H };
-    SDL_SetRenderDrawColor(state->renderer, 8, 10, 18, 240);
-    SDL_RenderFillRect(state->renderer, &bg);
-
-    float sx = METEOR_OV_W / MAP_WIDTH;
-    float sy = METEOR_OV_H / MAP_HEIGHT;
-
-    for (int r = 0; r < MAP_ROWS; r++) {
-        for (int c = 0; c < MAP_COLS; c++) {
-            uint8_t t = state->game.map.tiles[r][c];
-            if (t == TILE_EMPTY) continue;
-            SDL_FRect tr = {
-                ox + c * TILE_SIZE * sx,
-                oy + r * TILE_SIZE * sy,
-                TILE_SIZE * sx + 0.5f,
-                (t == TILE_PLATFORM ? TILE_SIZE * sy * 0.5f : TILE_SIZE * sy) + 0.5f
-            };
-            if (t == TILE_SOLID) SDL_SetRenderDrawColor(state->renderer, 85, 102, 128, 255);
-            else                SDL_SetRenderDrawColor(state->renderer, 140, 175, 210, 220);
-            SDL_RenderFillRect(state->renderer, &tr);
-        }
-    }
-
-    for (int i = 0; i < MAX_COLLECTIBLES; i++) {
-        float ix, iy;
-        uint8_t itype, istate;
-        uint16_t itimer;
-        render_collectible(state, i, &ix, &iy, &itype, &istate, &itimer);
-        if (istate == COLLECTIBLE_INACTIVE) continue;
-        SDL_FRect g = {
-            ox + (ix + COLLECTIBLE_SIZE * 0.5f) * sx - 2.0f,
-            oy + (iy + COLLECTIBLE_SIZE * 0.5f) * sy - 2.0f,
-            4.0f, 4.0f
-        };
-        SDL_SetRenderDrawColor(state->renderer, itype == COLLECTIBLE_CARD ? 255 : 50,
-                               itype == COLLECTIBLE_CARD ? 120 : 245,
-                               itype == COLLECTIBLE_CARD ? 220 : 175, 255);
-        SDL_RenderFillRect(state->renderer, &g);
-    }
-
-    for (int i = 0; i < MAX_ZONES; i++) {
-        float zx, zy;
-        uint8_t zs;
-        if (state->online && state->snap_count > 0) {
-            zx = state->snap_curr.zone_x[i]; zy = state->snap_curr.zone_y[i]; zs = state->snap_curr.zone_state[i];
-        } else {
-            zx = state->game.zones[i].x; zy = state->game.zones[i].y; zs = state->game.zones[i].state;
-        }
-        if (zs == 0) continue;
-        SDL_FRect r = { ox + (zx - METEOR_RADIUS) * sx, oy + (zy - METEOR_RADIUS) * sy,
-                        METEOR_RADIUS * 2.0f * sx, METEOR_RADIUS * 2.0f * sy };
-        SDL_SetRenderDrawColor(state->renderer, 255, 70, 70, 220);
-        SDL_RenderRect(state->renderer, &r);
-    }
-
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        float px, py;
-        int8_t facing;
-        uint8_t score, card_id, status_flags;
-        render_player(state, i, &px, &py, &facing, &score, &card_id, &status_flags);
-        (void)facing; (void)score; (void)card_id; (void)status_flags;
-        SDL_FRect d = {
-            ox + (px + PLAYER_W * 0.5f) * sx - 4.0f,
-            oy + (py + PLAYER_H * 0.5f) * sy - 4.0f,
-            8.0f, 8.0f
-        };
-        if (i == 0) SDL_SetRenderDrawColor(state->renderer, 70, 185, 255, 255);
-        else        SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
-        SDL_RenderFillRect(state->renderer, &d);
-    }
-
-    SDL_SetRenderDrawColor(state->renderer, 255, 80, 80, 255);
-    SDL_RenderRect(state->renderer, &bg);
-}
-
-static void render_hud(const AppState *state) {
-    /* Jauge de 10 gemmes en haut à gauche pour chaque joueur */
-    for (int p_idx = 0; p_idx < MAX_PLAYERS; p_idx++) {
-        float row_y = 16.0f + p_idx * 26.0f;
-
-        /* Pastille couleur du joueur */
-        SDL_FRect badge = { 16.0f, row_y, 18.0f, 18.0f };
-        if (p_idx == 0) SDL_SetRenderDrawColor(state->renderer, 70, 165, 255, 255);
-        else            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
-        SDL_RenderFillRect(state->renderer, &badge);
-
-        /* Pastille de la carte en main (coin supérieur gauche du badge) */
-        float pscore_x, pscore_y;
-        int8_t pscore_facing;
-        uint8_t pscore, pcard, pstatus;
-        render_player(state, p_idx, &pscore_x, &pscore_y, &pscore_facing, &pscore, &pcard, &pstatus);
-        (void)pscore_x; (void)pscore_y; (void)pscore_facing; (void)pstatus;
-        {
-            uint8_t cr, cg, cb;
-            card_color(pcard, &cr, &cg, &cb);
-            SDL_FRect cardc = { 16.0f, row_y, 8.0f, 8.0f };
-            SDL_SetRenderDrawColor(state->renderer, cr, cg, cb, 255);
-            SDL_RenderFillRect(state->renderer, &cardc);
-        }
-
-        /* 10 emplacements de gemmes */
-        for (int s = 0; s < TARGET_SCORE; s++) {
-            SDL_FRect slot = { 42.0f + s * 22.0f, row_y, 18.0f, 18.0f };
-            if (s < pscore) {
-                SDL_SetRenderDrawColor(state->renderer, 50, 235, 165, 255);
-                SDL_RenderFillRect(state->renderer, &slot);
-            } else {
-                SDL_SetRenderDrawColor(state->renderer, 160, 180, 210, 140);
-                SDL_RenderRect(state->renderer, &slot);
-            }
-        }
-    }
-
-    /* Bannière de victoire quand un joueur atteint 10 gemmes */
-    if (state->game.phase == PHASE_GAME_OVER) {
-        SDL_FRect banner = { SCREEN_W * 0.5f - 220.0f, SCREEN_H * 0.5f - 60.0f, 440.0f, 120.0f };
-        SDL_SetRenderDrawColor(state->renderer, 12, 16, 24, 235);
-        SDL_RenderFillRect(state->renderer, &banner);
-
-        if (state->game.winner == 0) {
-            SDL_SetRenderDrawColor(state->renderer, 70, 165, 255, 255);
-        } else {
-            SDL_SetRenderDrawColor(state->renderer, 255, 145, 65, 255);
-        }
-        SDL_RenderRect(state->renderer, &banner);
-
-        SDL_FRect crown = { SCREEN_W * 0.5f - 30.0f, SCREEN_H * 0.5f - 30.0f, 60.0f, 60.0f };
-        SDL_RenderFillRect(state->renderer, &crown);
-    }
+#else
+    (void)st; (void)action; (void)code;
+    SDL_Log("[net] build natif : pas de serveur (utilise JOUER EN LOCAL)");
+#endif
 }
 
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
@@ -708,6 +268,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 
     state->last_ticks_ns = SDL_GetTicksNS();
     state->accumulator = 0.0f;
+
+    ui_init(state); /* textures, sons, écran titre */
+    SDL_StartTextInput(state->window); /* saisie du code de salon (SDL_EVENT_TEXT_INPUT) */
 
 #ifdef __EMSCRIPTEN__
     /* Mode en ligne si l'URL contient ?create=1 ou ?code=XXXX (host= optionnel,
@@ -751,13 +314,24 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event) {
     if (event->type == SDL_EVENT_QUIT) {
         return SDL_APP_SUCCESS;
     }
-    /* Étape 8 : clic sur la mini-map agrandie = cible de la Frappe Météore */
+
+    audio_try_init(); /* 1er geste utilisateur : ouvre l'audio (autoplay navigateur) */
+
+    if (ui_handle_event(state, event)) {
+        return SDL_APP_CONTINUE; /* l'UI a consommé (menus, cassette...) */
+    }
+
+    if (state->ui_state != UI_GAME) {
+        return SDL_APP_CONTINUE;
+    }
+
+    /* Clic sur la mini-map agrandie = cible de la Frappe Météore */
     if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && state->meteor_targeting &&
         event->button.button == SDL_BUTTON_LEFT) {
-        float ox, oy;
-        overlay_rect(&ox, &oy);
-        float wx = (event->button.x - ox) / METEOR_OV_W * MAP_WIDTH;
-        float wy = (event->button.y - oy) / METEOR_OV_H * MAP_HEIGHT;
+        float ox, oy, ow, oh;
+        overlay_rect(state, &ox, &oy, &ow, &oh);
+        float wx = (event->button.x - ox) / ow * MAP_WIDTH;
+        float wy = (event->button.y - oy) / oh * MAP_HEIGHT;
         if (wx < 0.0f) wx = 0.0f;
         if (wx >= MAP_WIDTH) wx = MAP_WIDTH - 1.0f;
         if (wy < 0.0f) wy = 0.0f;
@@ -801,6 +375,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
     PlayerInput inputs[MAX_PLAYERS];
     read_local_inputs(inputs);
 
+    if (state->ui_state == UI_GAME) {
     /* Étape 8 : ouvrir la mini-map agrandie si un joueur a la carte Météore + USE_CARD */
     if (!state->meteor_targeting) {
         for (int p = 0; p < MAX_PLAYERS; p++) {
@@ -814,7 +389,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
     }
 
     while (state->accumulator >= FIXED_DT) {
-        if (state->online && state->started) {
+        if (state->online && state->started && state->start_countdown == 0) {
             /* Prédiction côté client : le joueur local joue WASD ou flèches,
              * l'input est historisé puis envoyé au serveur à chaque tick */
             int lp = state->local_player;
@@ -834,7 +409,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
             net_send_input(state->client_tick, b, tx, ty);
             state->client_tick++;
             if (state->fire_player == lp) state->fire_player = -1;
-        } else {
+        } else if (!state->online) {
             /* Mode local : injecte la cible du clic dans l'input du joueur concerné */
             for (int p = 0; p < MAX_PLAYERS; p++) {
                 if (state->fire_player == p) {
@@ -846,7 +421,17 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
             physics_step(&state->game, inputs, FIXED_DT);
             if (state->fire_player >= 0) state->fire_player = -1;
         }
+        /* en ligne pendant le décompte serveur : on ne simule pas, on draine juste */
         state->accumulator -= FIXED_DT;
+    }
+
+    /* Avertissement brouillage : prévient le joueur local quand ça démarre (2 s avant) */
+    {
+        uint8_t flags = state->game.players[state->local_player].status_flags;
+        if ((flags & STATUS_BROUILLAGE_WARN) && !(state->prev_local_flags & STATUS_BROUILLAGE_WARN)) {
+            SDL_Log("[card] ATTENTION : tes commandes vont être INVERSEES dans 2 secondes !");
+        }
+        state->prev_local_flags = flags;
     }
 
     if (state->online) {
@@ -861,14 +446,13 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
     } else {
         state->interp_alpha = 1.0f;
     }
+    } /* fin ui_state == UI_GAME */
 
-    SDL_SetRenderDrawColor(state->renderer, 24, 32, 48, 255);
+    ui_after_step(state); /* sons + transition fin de partie */
+
+    SDL_SetRenderDrawColor(state->renderer, 10, 12, 18, 255);
     SDL_RenderClear(state->renderer);
-
-    render_world(state);
-    render_minimap(state);
-    render_hud(state);
-    render_meteor_overlay(state); /* Étape 8 : mini-map agrandie par-dessus le reste */
+    ui_render(state); /* écran courant : menu, salon, ou jeu (+ cadre TV en ligne) */
 
     SDL_RenderPresent(state->renderer);
     return SDL_APP_CONTINUE;
@@ -880,6 +464,7 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
 
     if (state) {
         net_close();
+        render_free_textures();
         SDL_DestroyRenderer(state->renderer);
         SDL_DestroyWindow(state->window);
         SDL_free(state);

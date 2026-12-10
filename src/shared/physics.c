@@ -315,8 +315,9 @@ static void apply_card(GameState *state, int i, const PlayerInput *in) {
 
     case CARD_BROUILLAGE: {
         int other = 1 - i;
-        state->players[other].status_flags |= STATUS_BROUILLAGE;
-        state->players[other].t_brouillage = BROUILLAGE_TICKS;
+        /* Avertissement de 0,5 s (le client clignote) PUIS inversion de 3,5 s */
+        state->players[other].status_flags |= STATUS_BROUILLAGE_WARN;
+        state->players[other].t_brouillage_warn = BROUILLAGE_WARN_TICKS;
         p->card_id = CARD_NONE;
         break;
     }
@@ -460,6 +461,12 @@ static void tick_status_timers(GameState *state) {
         if (p->t_brouillage > 0 && --p->t_brouillage == 0) p->status_flags &= (uint8_t)~STATUS_BROUILLAGE;
         if (p->t_stun > 0 && --p->t_stun == 0)             p->status_flags &= (uint8_t)~STATUS_STUN;
         if (p->kb_cd > 0) p->kb_cd--;
+        /* Fin de l'avertissement -> l'inversion démarre vraiment */
+        if (p->t_brouillage_warn > 0 && --p->t_brouillage_warn == 0) {
+            p->status_flags &= (uint8_t)~STATUS_BROUILLAGE_WARN;
+            p->status_flags |= STATUS_BROUILLAGE;
+            p->t_brouillage = BROUILLAGE_TICKS;
+        }
     }
 }
 

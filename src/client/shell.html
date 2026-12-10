@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Unbothered</title>
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    /* Coquille de la version navigateur : fond sombre, canvas centré, pas de
+       barres de défilement. Le curseur système est masqué car le jeu dessine
+       lui-même un curseur en forme de main.
+
+       Important : aucune taille n'est imposée au canvas par cette feuille de
+       style. SDL déduit en effet la taille de sa fenêtre de la taille affichée
+       du canvas à sa création ; c'est donc lui qui fixe 1280x720. L'adaptation
+       aux petits écrans est faite ensuite par le script ci-dessous. */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0b150e;
+      overflow: hidden;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas#canvas {
+      flex: none;
+      cursor: none;
+      image-rendering: pixelated;
+      background: #000;
+      outline: none;
+      transform-origin: center center;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <script>
+    /* Réduit l'image affichée quand la fenêtre est plus petite que le canvas.
+       La mise à l'échelle attend que SDL ait fixé la taille du canvas : appliquée
+       trop tôt, SDL prendrait l'image réduite pour la taille de la fenêtre. */
+    (function () {
+      var canvas = document.getElementById('canvas');
+      var tentatives = 0;
+
+      function adapterEcran() {
+        if (canvas.width < 2 || canvas.height < 2) return;
+        var echelle = Math.min(window.innerWidth / canvas.width,
+                               window.innerHeight / canvas.height, 1);
+        canvas.style.transform = 'scale(' + echelle + ')';
+      }
+
+      function attendrePuisAdapter() {
+        adapterEcran();
+        /* le canvas a encore sa taille par défaut : SDL ne l'a pas encore redimensionné */
+        if ((canvas.width < 2 || canvas.height < 2 || canvas.clientWidth === 0) && tentatives++ < 240) {
+          requestAnimationFrame(attendrePuisAdapter);
+        }
+      }
+
+      window.addEventListener('resize', adapterEcran);
+      window.addEventListener('load', attendrePuisAdapter);
+      attendrePuisAdapter();
+    })();
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

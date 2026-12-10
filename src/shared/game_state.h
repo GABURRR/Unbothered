@@ -60,14 +60,16 @@ typedef enum {
 #define CARD_SPAWN_CHANCE 3 /* 30 % de cartes sur 10 tirages (70 % gemmes) */
 
 /* Bits de status_flags */
-#define STATUS_SURVOLTAGE (1 << 0)
-#define STATUS_BROUILLAGE (1 << 1)
-#define STATUS_STUN       (1 << 2)
+#define STATUS_SURVOLTAGE      (1 << 0)
+#define STATUS_BROUILLAGE      (1 << 1)
+#define STATUS_STUN            (1 << 2)
+#define STATUS_BROUILLAGE_WARN (1 << 3) /* avertissement : inversion dans 0,5 s */
 
-#define SURVOLTAGE_MULT    1.45f
-#define SURVOLTAGE_TICKS   180  /* 3,0 s à 60 Hz */
-#define BROUILLAGE_TICKS   210  /* 3,5 s */
-#define STUN_TICKS         24   /* 0,4 s */
+#define SURVOLTAGE_MULT      1.45f
+#define SURVOLTAGE_TICKS     180  /* 3,0 s à 60 Hz */
+#define BROUILLAGE_TICKS     210  /* 3,5 s d'inversion effective */
+#define BROUILLAGE_WARN_TICKS 120 /* 2,0 s d'avertissement (glitch croissant) avant inversion */
+#define STUN_TICKS           24   /* 0,4 s */
 #define KNOCKBACK_SPEED    550.0f
 #define KNOCKBACK_COOLDOWN 30   /* 0,5 s entre 2 coups de survoltage */
 
@@ -105,6 +107,7 @@ typedef struct {
     uint8_t on_ground;
     uint16_t t_survoltage; /* ticks restants de chaque effet */
     uint16_t t_brouillage;
+    uint16_t t_brouillage_warn; /* avertissement en cours avant inversion */
     uint16_t t_stun;
     uint16_t kb_cd;        /* cooldown anti double coup de survoltage */
     int8_t standing_on; /* -1 = aucun, 0 ou 1 = index du joueur sous ses pieds */

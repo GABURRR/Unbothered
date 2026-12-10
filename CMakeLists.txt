@@ -21,6 +21,11 @@ set(SHARED_SOURCES
 set(CLIENT_SOURCES
     src/client/main.c
     src/client/network.c
+    src/client/render.c
+    src/client/ui.c
+    src/client/font.c
+    src/client/audio.c
+    src/client/assets.c
     ${SHARED_SOURCES}
 )
 
@@ -36,7 +41,19 @@ if(EMSCRIPTEN)
     target_link_options(game_client PRIVATE
         "-lwebsocket.js"
         "-sALLOW_MEMORY_GROWTH=1"
+        # deux éléments de liste : emcc attend "--preload-file" et le chemin séparément.
+        # "source@destination" fixe le chemin dans le système de fichiers virtuel (/assets),
+        # sinon un chemin absolu serait recréé tel quel depuis la racine.
+        "--preload-file" "${CMAKE_SOURCE_DIR}/assets@/assets"
+        # page hôte personnalisée (à la place de la coquille par défaut d'Emscripten)
+        "--shell-file" "${CMAKE_SOURCE_DIR}/src/client/shell.html"
     )
+
+    # La page hôte et les assets sont des entrées de l'étape de lien : les
+    # modifier doit relancer la génération de game_client.html et de game_client.data.
+    file(GLOB_RECURSE GAME_ASSET_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/*)
+    set_property(TARGET game_client APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_SOURCE_DIR}/src/client/shell.html;${GAME_ASSET_FILES}")
 
     # Deuxième cible : le noyau physique pur pour le serveur Node.js
     # Ne lie PAS SDL3 : garantit que src/shared reste 100 % indépendant

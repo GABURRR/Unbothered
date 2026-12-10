@@ -48,11 +48,14 @@ void wasm_set_input(int player_idx, uint8_t buttons, uint16_t target_x, uint16_t
  *   [141..142] uint8 derniers boutons reçus des joueurs 0 et 1
  *   [143..230] 8 collectibles x 11 octets : float vx, float vy,
  *              uint16 pickup_timer, int8 spawn_index
- *   --- extension Étape 8 (cartes, projectiles, zones) ---
- *   [231..246] 2 joueurs x 4 x uint16 : t_survoltage, t_brouillage, t_stun, kb_cd
- *   [247..306] 4 projectiles x 15 octets : float x, y, vx, u8 active, u8 bounces,
+ *   --- extension Étape 8 (cartes, projectiles, zones, avertissement brouillage) ---
+ *   [231..250] 2 joueurs x 5 x uint16 : t_survoltage, t_brouillage,
+ *              t_brouillage_warn, t_stun, kb_cd
+ *   [251..310] 4 projectiles x 15 octets : float x, y, vx, u8 active, u8 bounces,
  *              i8 owner
- *   [307..354] 4 zones x 12 octets : float x, y, uint16 timer, u8 state, i8 owner
+ *   [311..358] 4 zones x 12 octets : float x, y, uint16 timer, u8 state, i8 owner
+ *   [359..360] uint16 start_countdown (décompte serveur avant le début, rempli
+ *              par le serveur comme ack_tick ; 0 = la partie tourne)
  */
 #define SNAPSHOT_MSG_TYPE 2
 #define SNAP_OFF_RNG          130
@@ -61,10 +64,11 @@ void wasm_set_input(int player_idx, uint8_t buttons, uint16_t target_x, uint16_t
 #define SNAP_OFF_PLAYERS_EXT  137 /* 4 octets */
 #define SNAP_OFF_INPUTS       141 /* 2 octets */
 #define SNAP_OFF_COLLECT_EXT  143 /* 8 x 11 octets */
-#define SNAP_OFF_P_TIMERS     231 /* 2 x 4 x u16 = 16 octets */
-#define SNAP_OFF_PROJECTILES  247 /* 4 x 15 octets */
-#define SNAP_OFF_ZONES        307 /* 4 x 12 octets */
-#define SNAPSHOT_SIZE         355
+#define SNAP_OFF_P_TIMERS     231 /* 2 x 5 x u16 = 20 octets */
+#define SNAP_OFF_PROJECTILES  251 /* 4 x 15 octets */
+#define SNAP_OFF_ZONES        311 /* 4 x 12 octets */
+#define SNAP_OFF_COUNTDOWN    359 /* u16, rempli par le serveur */
+#define SNAPSHOT_SIZE         361
 
 /* Buffer statique interne : aucun malloc côté JS pour lire le snapshot */
 uint8_t *wasm_get_snapshot_buffer(void);
